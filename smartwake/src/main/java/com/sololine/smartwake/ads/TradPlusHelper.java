@@ -96,18 +96,6 @@ public class TradPlusHelper {
             nativeAd.showAd(container, R.layout.item_smart_wake_tradplus_native, "");
             Log.i(TAG, "TradPlus showAd executed successfully! childCount=" + container.getChildCount());
 
-            // Keyguard Dismissal Touch Wrapper for CTA button on lockscreen
-            container.post(() -> {
-                View ctaBtn = container.findViewById(R.id.tp_native_cta_btn);
-                if (ctaBtn != null) {
-                    ctaBtn.setOnClickListener(v -> {
-                        Log.i(TAG, "CTA Button tapped directly! Requesting keyguard dismissal & notifying click.");
-                        dismissKeyguardIfLocked(context);
-                        SmartWakeAdManager.notifyAdClicked();
-                    });
-                }
-            });
-
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "showAd RENDER EXCEPTION: " + t.getMessage(), t);
@@ -127,7 +115,7 @@ public class TradPlusHelper {
     public static void logTouchHit(float rawX, float rawY, String actionName) {
     }
 
-    private static void dismissKeyguardIfLocked(Context context) {
+    public static void dismissKeyguardIfLocked(Context context) {
         try {
             Activity activity = null;
             if (context instanceof Activity) {
