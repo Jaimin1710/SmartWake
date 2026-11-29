@@ -1,10 +1,13 @@
 package com.sololine.smartwake.ads;
 
 import android.content.Context;
+import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 
 import com.sololine.smartwake.R;
 import com.tradplus.ads.base.bean.TPAdError;
@@ -13,11 +16,21 @@ import com.tradplus.ads.base.bean.TPBaseAd;
 import com.tradplus.ads.open.nativead.NativeAdListener;
 import com.tradplus.ads.open.nativead.TPNative;
 
-/** Filter: adb logcat -s SmartWake_FB */
+/**
+ * FB/TradPlus diagnostics (no OnTouchListener probes — those break FB click registration).
+ * Filter: adb logcat -s SmartWake_FB
+ */
 public class TradPlusHelper {
 
     public static final String TAG = "SmartWake_FB";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    /** Last shown FB ad root — Activity logs taps against these hit-rects */
+    private static View sLastFbRoot;
+    private static View sLastCta;
+    private static View sLastTitle;
+    private static View sLastMediaWrap;
+    private static View sLastChoices;
 
     public interface TradPlusCallback {
         void onSuccess(TPNative tpNative);
@@ -47,12 +60,9 @@ public class TradPlusHelper {
         }
     }
 
-    /**
-     * Show using official TradPlus ID layout + 3-arg showAd(scene="") like demo.
-     * Click → notifyAdClicked → unlock (same as Google).
-     */
     public static boolean showAd(Context context, ViewGroup container, TPNative nativeAd) {
-        Log.i(TAG, "showAd isReady=" + safeIsReady(nativeAd));
+        Log.i(TAG, "showAd START isReady=" + safeIsReady(nativeAd)
+                + " container=" + describeView(container));
         if (container == null || nativeAd == null) {
             Log.e(TAG, "showAd ABORT null");
             return false;
@@ -63,33 +73,144 @@ public class TradPlusHelper {
                 @Override public void onFailure(String reason) { }
                 @Override
                 public void onAdClicked() {
-                    Log.i(TAG, "CLICK callback → unlock");
+                    Log.i(TAG, ">>> CLICK callback → unlock");
                     MAIN.post(SmartWakeAdManager::notifyAdClicked);
                 }
             }));
 
             container.removeAllViews();
             container.setVisibility(ViewGroup.VISIBLE);
-            // Do NOT set OnTouchListener on container — steals FB MediaView/CTA clicks
+            container.setClickable(false);
+            container.setFocusable(false);
 
-            // Demo uses 3-arg: showAd(container, layout, sceneId)
             nativeAd.showAd(container, R.layout.item_smart_wake_tradplus_native, "");
+            Log.i(TAG, "showAd 3-arg OK childCount=" + container.getChildCount());
 
-            Log.i(TAG, "showAd SUCCESS childCount=" + container.getChildCount());
+            container.post(() -> dumpFbViews(container));
+            container.postDelayed(() -> dumpFbViews(container), 500);
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "showAd EXCEPTION: " + t.getMessage(), t);
-            // Fallback 2-arg
             try {
                 container.removeAllViews();
                 nativeAd.showAd(container, R.layout.item_smart_wake_tradplus_native);
                 Log.i(TAG, "showAd 2-arg fallback OK");
+                container.post(() -> dumpFbViews(container));
                 return true;
             } catch (Throwable t2) {
                 Log.e(TAG, "showAd fallback failed: " + t2.getMessage(), t2);
                 return false;
             }
         }
+    }
+
+    private static void dumpFbViews(ViewGroup container) {
+        try {
+            Log.i(TAG, "======== FB VIEW DUMP ========");
+            Log.i(TAG, "container " + describeView(container));
+            dumpTree(container, 0);
+
+            View root = container.getChildCount() > 0 ? container.getChildAt(0) : null;
+            if (root == null) {
+                Log.e(TAG, "DUMP: no child after showAd");
+                clearHitTargets();
+                return;
+            }
+
+            sLastFbRoot = root;
+            sLastCta = root.findViewById(R.id.tp_native_cta_btn);
+            sLastTitle = root.findViewById(R.id.tp_native_title);
+            sLastMediaWrap = root.findViewById(R.id.tp_native_main_image);
+            sLastChoices = root.findViewById(R.id.tp_ad_choices_container);
+
+            Log.i(TAG, "FIND cta=" + describeView(sLastCta));
+            Log.i(TAG, "FIND title=" + describeView(sLastTitle));
+            Log.i(TAG, "FIND mediaWrap=" + describeView(sLastMediaWrap));
+            Log.i(TAG, "FIND choices=" + describeView(sLastChoices));
+            Log.i(TAG, "FIND body=" + describeView(root.findViewById(R.id.tp_native_text)));
+            Log.i(TAG, "FIND icon=" + describeView(root.findViewById(R.id.tp_native_icon_image)));
+            Log.i(TAG, "FIND mediaImg=" + describeView(root.findViewById(R.id.tp_mopub_native_main_image)));
+            Log.i(TAG, "FIND choiceImg=" + describeView(root.findViewById(R.id.tp_native_ad_choice)));
+
+            if (sLastMediaWrap instanceof ViewGroup) {
+                ViewGroup mw = (ViewGroup) sLastMediaWrap;
+                Log.i(TAG, "mediaWrap childCount=" + mw.getChildCount());
+                for (int i = 0; i < mw.getChildCount(); i++) {
+                    Log.i(TAG, "  mediaWrap[" + i + "]=" + describeView(mw.getChildAt(i)));
+                }
+            }
+            Log.i(TAG, "======== FB DUMP END — tap CTA/title/media; watch HIT_* lines ========");
+        } catch (Throwable t) {
+            Log.e(TAG, "dumpFbViews error: " + t.getMessage(), t);
+        }
+    }
+
+    /** Called from Activity.dispatchTouchEvent — does not steal clicks */
+    public static void logTouchHit(float rawX, float rawY, String actionName) {
+        if (sLastFbRoot == null || !sLastFbRoot.isShown()) return;
+        logIfHit(sLastCta, "CTA", rawX, rawY, actionName);
+        logIfHit(sLastTitle, "TITLE", rawX, rawY, actionName);
+        logIfHit(sLastMediaWrap, "MEDIA", rawX, rawY, actionName);
+        logIfHit(sLastChoices, "ADCHOICES", rawX, rawY, actionName);
+        logIfHit(sLastFbRoot, "AD_ROOT", rawX, rawY, actionName);
+    }
+
+    private static void logIfHit(View v, String name, float rawX, float rawY, String actionName) {
+        if (v == null || !v.isShown()) return;
+        Rect r = new Rect();
+        if (!v.getGlobalVisibleRect(r)) return;
+        if (r.contains((int) rawX, (int) rawY)) {
+            Log.i(TAG, "HIT_" + name + " " + actionName
+                    + " raw=(" + (int) rawX + "," + (int) rawY + ")"
+                    + " rect=" + r.toShortString()
+                    + " clickable=" + v.isClickable()
+                    + " class=" + v.getClass().getSimpleName());
+        }
+    }
+
+    private static void clearHitTargets() {
+        sLastFbRoot = null;
+        sLastCta = null;
+        sLastTitle = null;
+        sLastMediaWrap = null;
+        sLastChoices = null;
+    }
+
+    private static void dumpTree(View v, int depth) {
+        if (v == null || depth > 8) return;
+        StringBuilder pad = new StringBuilder();
+        for (int i = 0; i < depth; i++) pad.append("  ");
+        Log.i(TAG, pad + describeView(v));
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                dumpTree(g.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
+    private static String describeView(View v) {
+        if (v == null) return "null";
+        Rect r = new Rect();
+        boolean visible = v.getGlobalVisibleRect(r);
+        String idName = "no-id";
+        try {
+            if (v.getId() != View.NO_ID && v.getResources() != null) {
+                idName = v.getResources().getResourceEntryName(v.getId());
+            }
+        } catch (Exception ignored) {
+        }
+        ViewParent p = v.getParent();
+        return v.getClass().getSimpleName()
+                + " id=" + idName
+                + " vis=" + v.getVisibility()
+                + " shown=" + v.isShown()
+                + " clickable=" + v.isClickable()
+                + " enabled=" + v.isEnabled()
+                + " w=" + v.getWidth() + " h=" + v.getHeight()
+                + " alpha=" + v.getAlpha()
+                + " globalVisible=" + visible + r.toShortString()
+                + " parent=" + (p != null ? p.getClass().getSimpleName() : "null");
     }
 
     private static NativeAdListener createListener(TPNative nativeAd, TradPlusCallback callback) {
@@ -103,14 +224,16 @@ public class TradPlusHelper {
 
             @Override
             public void onAdClicked(TPAdInfo tpAdInfo) {
-                Log.i(TAG, "onAdClicked SDK");
+                Log.i(TAG, ">>> onAdClicked SDK FIRED source="
+                        + (tpAdInfo != null ? tpAdInfo.adSourceName : "?"));
                 MAIN.post(SmartWakeAdManager::notifyAdClicked);
                 if (callback != null) callback.onAdClicked();
             }
 
             @Override
             public void onAdImpression(TPAdInfo tpAdInfo) {
-                Log.i(TAG, "onAdImpression");
+                Log.i(TAG, "onAdImpression source="
+                        + (tpAdInfo != null ? tpAdInfo.adSourceName : "?"));
             }
 
             @Override

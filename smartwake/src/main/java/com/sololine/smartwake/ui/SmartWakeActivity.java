@@ -34,6 +34,7 @@ import com.sololine.smartwake.SmartWake;
 import com.sololine.smartwake.SmartWakeConfig;
 import com.sololine.smartwake.SmartWakeListener;
 import com.sololine.smartwake.ads.SmartWakeAdManager;
+import com.sololine.smartwake.ads.TradPlusHelper;
 import com.sololine.smartwake.analytics.SmartWakeAnalytics;
 import com.sololine.smartwake.model.SmartWakeRemoteModel;
 import com.sololine.smartwake.net.SmartWakeApiClient;
@@ -513,6 +514,17 @@ public class SmartWakeActivity extends Activity {
         } catch (Exception e) {
             Log.w(TAG, "ACTIVITY: preload on unlock failed: " + e.getMessage());
         }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        // Diagnostic only — never consume. Shows whether taps hit FB CTA/title/media.
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
+            String name = action == MotionEvent.ACTION_DOWN ? "DOWN" : "UP";
+            TradPlusHelper.logTouchHit(ev.getRawX(), ev.getRawY(), name);
+        }
+        return super.dispatchTouchEvent(ev);
     }
 
     private void onLockScreenDismissed() {
