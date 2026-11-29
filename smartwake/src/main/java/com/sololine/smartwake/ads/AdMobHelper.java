@@ -2,9 +2,12 @@ package com.sololine.smartwake.ads;
 
 import android.content.Context;
 import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -45,7 +48,6 @@ public class AdMobHelper {
 
             NativeAdOptions.Builder optionsBuilder = new NativeAdOptions.Builder()
                     .setRequestMultipleImages(false)
-                    // Google AdChoices (i) corner — policy required
                     .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT);
 
             if (bigNative) {
@@ -90,9 +92,6 @@ public class AdMobHelper {
         return renderNativeAdView(context, container, nativeAd, true);
     }
 
-    /**
-     * @param bigNative true → media layout; false → small icon+text layout
-     */
     public static View renderNativeAdView(Context context, ViewGroup container, NativeAd nativeAd, boolean bigNative) {
         if (context == null || nativeAd == null) return null;
 
@@ -110,20 +109,20 @@ public class AdMobHelper {
                     : R.layout.item_smart_wake_admob_small;
 
             View adLayout = LayoutInflater.from(context).inflate(layoutRes, nativeAdView, false);
-            nativeAdView.addView(adLayout);
+            // Hide XML AdChoices if present — we attach a direct overlay on NativeAdView (reliable)
+            View xmlChoices = adLayout.findViewById(R.id.smartwake_ad_choices);
+            if (xmlChoices != null) {
+                xmlChoices.setVisibility(View.GONE);
+            }
+            nativeAdView.addView(adLayout, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
 
             TextView titleTv = adLayout.findViewById(R.id.smartwake_ad_title);
             TextView descTv = adLayout.findViewById(R.id.smartwake_ad_desc);
             ImageView iconIv = adLayout.findViewById(R.id.smartwake_ad_icon);
             TextView ctaBtn = adLayout.findViewById(R.id.smartwake_ad_cta);
-            AdChoicesView adChoicesView = adLayout.findViewById(R.id.smartwake_ad_choices);
-
-            // AdChoices (i) — Google Native Ads policy: must be visible & tappable
-            if (adChoicesView != null) {
-                adChoicesView.setVisibility(View.VISIBLE);
-                nativeAdView.setAdChoicesView(adChoicesView);
-                Log.d(TAG, "ADMOB HELPER: AdChoicesView (i) bound.");
-            }
 
             if (bigNative) {
                 MediaView mediaView = adLayout.findViewById(R.id.smartwake_ad_media);
@@ -165,9 +164,28 @@ public class AdMobHelper {
                 }
             }
 
-            // Must be last — SDK fills AdChoices into AdChoicesView
+            // AdChoices (i): attach as DIRECT child of NativeAdView top-right (Google policy)
+            AdChoicesView adChoicesView = new AdChoicesView(context);
+            int sizePx = (int) TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP, 24f, context.getResources().getDisplayMetrics());
+            int marginPx = (int) TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP, 6f, context.getResources().getDisplayMetrics());
+            FrameLayout.LayoutParams choicesLp = new FrameLayout.LayoutParams(sizePx, sizePx);
+            choicesLp.gravity = Gravity.TOP | Gravity.END;
+            choicesLp.setMargins(marginPx, marginPx, marginPx, marginPx);
+            adChoicesView.setLayoutParams(choicesLp);
+            adChoicesView.setVisibility(View.VISIBLE);
+            adChoicesView.setElevation(8f);
+            nativeAdView.addView(adChoicesView);
+            nativeAdView.setAdChoicesView(adChoicesView);
+
+            // Must be last — SDK injects the (i) icon into AdChoicesView
             nativeAdView.setNativeAd(nativeAd);
-            Log.d(TAG, "ADMOB HELPER: NativeAdView bound. bigNative=" + bigNative + ", AdChoices set.");
+
+            adChoicesView.bringToFront();
+            adChoicesView.setVisibility(View.VISIBLE);
+            Log.d(TAG, "ADMOB HELPER: NativeAdView bound. bigNative=" + bigNative
+                    + ", AdChoices childCount=" + adChoicesView.getChildCount());
             return nativeAdView;
         } catch (Throwable t) {
             Log.e(TAG, "ADMOB HELPER ERROR rendering view: " + t.getMessage(), t);

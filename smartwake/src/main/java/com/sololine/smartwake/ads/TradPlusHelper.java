@@ -11,9 +11,10 @@ import com.tradplus.ads.base.bean.TPBaseAd;
 import com.tradplus.ads.open.nativead.NativeAdListener;
 import com.tradplus.ads.open.nativead.TPNative;
 
+/** All FB/TradPlus logs use tag {@link #TAG} — filter: adb logcat -s SmartWake_FB */
 public class TradPlusHelper {
 
-    private static final String TAG = "SmartWake";
+    public static final String TAG = "SmartWake_FB";
 
     public interface TradPlusCallback {
         void onSuccess(TPNative tpNative);
@@ -22,7 +23,11 @@ public class TradPlusHelper {
     }
 
     public static void loadNativeAd(Context context, String placementId, TradPlusCallback callback) {
+        Log.i(TAG, "loadNativeAd called. placement=" + placementId
+                + ", context=" + (context != null ? context.getClass().getSimpleName() : "null"));
+
         if (context == null || placementId == null || placementId.trim().isEmpty()) {
+            Log.e(TAG, "ABORT: empty context or placement id");
             if (callback != null) callback.onFailure("Empty TradPlus placement id");
             return;
         }
@@ -30,64 +35,79 @@ public class TradPlusHelper {
         try {
             Context appContext = context.getApplicationContext();
             TPNative nativeAd = new TPNative(appContext, placementId.trim());
+            Log.i(TAG, "TPNative created OK. calling loadAd()...");
+
             nativeAd.setAdListener(new NativeAdListener() {
                 @Override
                 public void onAdLoaded(TPAdInfo tpAdInfo, TPBaseAd tpBaseAd) {
-                    Log.d(TAG, "TRADPLUS HELPER: Native Ad loaded successfully!"
-                            + (tpAdInfo != null ? (" source=" + tpAdInfo.adSourceName) : ""));
+                    String source = tpAdInfo != null ? String.valueOf(tpAdInfo.adSourceName) : "?";
+                    Log.i(TAG, "onAdLoaded SUCCESS source=" + source
+                            + " isReady=" + safeIsReady(nativeAd));
                     if (callback != null) callback.onSuccess(nativeAd);
                 }
 
                 @Override
                 public void onAdClicked(TPAdInfo tpAdInfo) {
-                    Log.d(TAG, "TRADPLUS HELPER: Ad clicked!");
+                    Log.i(TAG, "onAdClicked");
                     if (callback != null) callback.onAdClicked();
                 }
 
                 @Override
                 public void onAdImpression(TPAdInfo tpAdInfo) {
-                    Log.d(TAG, "TRADPLUS HELPER: Impression logged.");
+                    Log.i(TAG, "onAdImpression");
                 }
 
                 @Override
                 public void onAdLoadFailed(TPAdError tpAdError) {
-                    String err = (tpAdError != null) ? tpAdError.getErrorMsg() : "Load failed";
-                    int code = (tpAdError != null) ? tpAdError.getErrorCode() : -1;
-                    Log.w(TAG, "TRADPLUS HELPER: onAdLoadFailed code=" + code + " msg=" + err);
-                    if (callback != null) callback.onFailure(err);
+                    int code = tpAdError != null ? tpAdError.getErrorCode() : -1;
+                    String err = tpAdError != null ? tpAdError.getErrorMsg() : "Load failed";
+                    Log.e(TAG, "onAdLoadFailed code=" + code + " msg=" + err);
+                    if (callback != null) callback.onFailure("code=" + code + " msg=" + err);
                 }
             });
 
             nativeAd.loadAd();
-            Log.d(TAG, "TRADPLUS HELPER: Requested TradPlus Native Ad placement=" + placementId);
+            Log.i(TAG, "loadAd() invoked for placement=" + placementId.trim());
         } catch (Throwable t) {
-            Log.e(TAG, "TRADPLUS HELPER ERROR: " + t.getMessage(), t);
-            if (callback != null) callback.onFailure(t.getMessage() != null ? t.getMessage() : "TradPlus load crash");
+            Log.e(TAG, "EXCEPTION in loadNativeAd: " + t.getMessage(), t);
+            if (callback != null) {
+                callback.onFailure(t.getMessage() != null ? t.getMessage() : "TradPlus load crash");
+            }
         }
     }
 
     public static boolean showAd(Context context, ViewGroup container, TPNative nativeAd) {
-        if (container == null || nativeAd == null) return false;
+        Log.i(TAG, "showAd called. container=" + (container != null)
+                + " nativeAd=" + (nativeAd != null)
+                + " isReady=" + safeIsReady(nativeAd));
+        if (container == null || nativeAd == null) {
+            Log.e(TAG, "showAd ABORT: null container or nativeAd");
+            return false;
+        }
         try {
             container.removeAllViews();
             container.setVisibility(ViewGroup.VISIBLE);
-
-            // Must use TradPlus-mapped IDs (tp_native_title, tp_native_text, ...)
             nativeAd.showAd(container, R.layout.item_smart_wake_tradplus_native);
-            Log.d(TAG, "TRADPLUS HELPER: showAd rendered with TradPlus layout IDs.");
+            Log.i(TAG, "showAd SUCCESS layout=item_smart_wake_tradplus_native childCount="
+                    + container.getChildCount());
             return true;
         } catch (Throwable t) {
-            Log.e(TAG, "TRADPLUS HELPER ERROR showing ad: " + t.getMessage(), t);
+            Log.e(TAG, "showAd EXCEPTION: " + t.getMessage(), t);
             return false;
         }
     }
 
     public static boolean isReady(TPNative nativeAd) {
+        return safeIsReady(nativeAd);
+    }
+
+    private static boolean safeIsReady(TPNative nativeAd) {
         if (nativeAd == null) return false;
         try {
             return nativeAd.isReady();
         } catch (Throwable t) {
-            return true; // older SDKs may not expose isReady the same way
+            Log.w(TAG, "isReady() threw: " + t.getMessage() + " — treating as ready");
+            return true;
         }
     }
 }
