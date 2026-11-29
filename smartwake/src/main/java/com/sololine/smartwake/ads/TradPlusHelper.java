@@ -10,7 +10,6 @@ import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -20,7 +19,6 @@ import com.tradplus.ads.base.adapter.nativead.TPNativeAdView;
 import com.tradplus.ads.base.bean.TPAdError;
 import com.tradplus.ads.base.bean.TPAdInfo;
 import com.tradplus.ads.base.bean.TPBaseAd;
-import com.tradplus.ads.mgr.nativead.TPCustomNativeAd;
 import com.tradplus.ads.open.nativead.NativeAdListener;
 import com.tradplus.ads.open.nativead.TPNative;
 import com.tradplus.ads.open.nativead.TPNativeAdRender;
@@ -29,12 +27,14 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.WeakHashMap;
 
 /**
  * Filter: adb logcat -s SmartWake_FB
  *
- * Force-binds Facebook NativeAd.registerViewForInteraction via reflection after show.
- * Unlock ONLY on real SDK onAdClicked (same as AdMob) — never fake unlock.
+ * After show, TPNative.getNativeAd() is often null (ad consumed). We keep TPBaseAd
+ * from onAdLoaded and force Facebook registerViewForInteraction / registerClickView.
+ * Unlock ONLY on real SDK click.
  */
 public class TradPlusHelper {
 
@@ -44,6 +44,10 @@ public class TradPlusHelper {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final long UNLOCK_AFTER_CLICK_MS = 700;
 
+    /** Kept from onAdLoaded — getNativeAd() is null after show. */
+    private static final WeakHashMap<TPNative, TPBaseAd> sBaseAds = new WeakHashMap<>();
+    private static final WeakHashMap<TPNative, Object> sFbNatives = new WeakHashMap<>();
+
     private static View sLastFbRoot;
     private static View sLastCta;
     private static View sLastTitle;
@@ -51,6 +55,7 @@ public class TradPlusHelper {
     private static View sLastChoices;
     private static View sLastMediaView;
     private static volatile boolean sUnlockScheduled;
+    private static TPNative sLastShownTp;
 
     public interface TradPlusCallback {
         void onSuccess(TPNative tpNative);
@@ -82,13 +87,16 @@ public class TradPlusHelper {
     }
 
     public static boolean showAd(Context context, ViewGroup container, TPNative nativeAd) {
-        Log.i(TAG, "showAd START isReady=" + safeIsReady(nativeAd));
+        Log.i(TAG, "showAd START isReady=" + safeIsReady(nativeAd)
+                + " hasBaseAd=" + (sBaseAds.get(nativeAd) != null)
+                + " hasFbNative=" + (sFbNatives.get(nativeAd) != null));
         if (container == null || nativeAd == null) {
             Log.e(TAG, "showAd ABORT null");
             return false;
         }
         try {
             sUnlockScheduled = false;
+            sLastShownTp = nativeAd;
 
             nativeAd.setAdListener(createTpListener(nativeAd, new TradPlusCallback() {
                 @Override public void onSuccess(TPNative tpNative) { }
@@ -115,11 +123,13 @@ public class TradPlusHelper {
             nativeAd.showAd(container, render, "");
             Log.i(TAG, "showAd via TPNativeAdRender OK childCount=" + container.getChildCount());
 
-            container.post(() -> {
+            Runnable bind = () -> {
                 dumpFbViews(container);
                 forceFacebookClickBind(container, nativeAd);
-            });
-            container.postDelayed(() -> forceFacebookClickBind(container, nativeAd), 400);
+            };
+            container.post(bind);
+            container.postDelayed(bind, 300);
+            container.postDelayed(bind, 800);
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "showAd RENDER EXCEPTION: " + t.getMessage(), t);
@@ -136,22 +146,19 @@ public class TradPlusHelper {
         }
     }
 
-    /**
-     * Direct Facebook SDK bind via reflection (audience-network is runtime-only for this module).
-     */
     private static void forceFacebookClickBind(ViewGroup container, TPNative tpNative) {
         try {
-            Object fbNative = extractFacebookNativeAd(tpNative);
-            if (fbNative == null) {
-                Log.e(TAG, "FORCE_BIND FAIL: Facebook NativeAd null");
-                return;
-            }
-
             View root = container.getChildCount() > 0 ? container.getChildAt(0) : null;
             if (root == null) {
                 Log.e(TAG, "FORCE_BIND FAIL: no ad root");
                 return;
             }
+
+            // Ensure FB-required tags on LIVE tree
+            View iconV = root.findViewById(R.id.tp_native_icon_image);
+            if (iconV != null) iconV.setTag(TAG_ICON);
+            View choices = root.findViewById(R.id.tp_ad_choices_container);
+            if (choices != null) choices.setTag(TAG_ADCHOICES);
 
             View interactRoot = root;
             if (!root.getClass().getName().contains("NativeAdLayout") && root instanceof ViewGroup) {
@@ -166,45 +173,113 @@ public class TradPlusHelper {
             }
 
             View mediaView = findViewByClassName(root, "com.facebook.ads.MediaView");
-            ImageView icon = null;
-            View iconV = root.findViewWithTag(TAG_ICON);
-            if (iconV instanceof ImageView) {
-                icon = (ImageView) iconV;
-            } else {
-                View byId = root.findViewById(R.id.tp_native_icon_image);
-                if (byId instanceof ImageView) icon = (ImageView) byId;
-            }
-
+            ImageView icon = (iconV instanceof ImageView) ? (ImageView) iconV : null;
             TextView cta = root.findViewById(R.id.tp_native_cta_btn);
             TextView title = root.findViewById(R.id.tp_native_title);
             TextView body = root.findViewById(R.id.tp_native_text);
 
-            if (mediaView == null || icon == null) {
-                Log.e(TAG, "FORCE_BIND FAIL media=" + (mediaView != null)
-                        + " icon=" + (icon != null));
-                return;
-            }
-
-            List<View> clickViews = new ArrayList<>();
+            ArrayList<View> clickViews = new ArrayList<>();
             if (cta != null) {
                 cta.setClickable(true);
                 clickViews.add(cta);
             }
             if (title != null) clickViews.add(title);
             if (body != null) clickViews.add(body);
-            clickViews.add(icon);
-            clickViews.add(mediaView);
+            if (icon != null) clickViews.add(icon);
+            if (mediaView != null) clickViews.add(mediaView);
 
-            Class<?> nativeAdClass = fbNative.getClass();
-            // unregisterView()
+            TPBaseAd baseAd = sBaseAds.get(tpNative);
+            Object fbNative = sFbNatives.get(tpNative);
+            if (fbNative == null && baseAd != null) {
+                try {
+                    Object obj = baseAd.getNetworkObj();
+                    if (obj != null && "com.facebook.ads.NativeAd".equals(obj.getClass().getName())) {
+                        fbNative = obj;
+                        sFbNatives.put(tpNative, fbNative);
+                    }
+                    Log.i(TAG, "FORCE_BIND baseAd networkObj="
+                            + (obj != null ? obj.getClass().getName() : "null"));
+                } catch (Throwable t) {
+                    Log.w(TAG, "getNetworkObj: " + t.getMessage());
+                }
+            }
+
+            boolean bound = false;
+
+            // Path 1: FacebookNativeAd.registerClickView(ViewGroup, ArrayList)
+            if (baseAd != null) {
+                bound = invokeRegisterClickView(baseAd, (ViewGroup) interactRoot, clickViews)
+                        || invokeRegisterClickView(baseAd, container, clickViews);
+            }
+
+            // Path 2: NativeAd.registerViewForInteraction(View, MediaView, ImageView, List)
+            if (!bound && fbNative != null && mediaView != null && icon != null) {
+                bound = invokeFbRegisterViewForInteraction(fbNative, interactRoot, mediaView, icon, clickViews);
+            }
+
+            if (fbNative != null) {
+                attachFacebookClickListener(fbNative);
+            }
+
+            sLastFbRoot = root;
+            sLastCta = cta;
+            sLastTitle = title;
+            sLastMediaWrap = root.findViewById(R.id.tp_native_main_image);
+            sLastMediaView = mediaView;
+            sLastChoices = choices;
+
+            if (bound) {
+                Log.i(TAG, "FORCE_BIND OK root=" + interactRoot.getClass().getSimpleName()
+                        + " clicks=" + clickViews.size()
+                        + " hasFbNative=" + (fbNative != null)
+                        + " hasBaseAd=" + (baseAd != null));
+            } else {
+                Log.e(TAG, "FORCE_BIND FAIL bound=false media=" + (mediaView != null)
+                        + " icon=" + (icon != null)
+                        + " baseAd=" + (baseAd != null)
+                        + " fbNative=" + (fbNative != null)
+                        + " baseAdClass=" + (baseAd != null ? baseAd.getClass().getName() : "null"));
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "FORCE_BIND EXCEPTION: " + t.getMessage(), t);
+        }
+    }
+
+    private static boolean invokeRegisterClickView(TPBaseAd baseAd, ViewGroup root, ArrayList<View> clicks) {
+        try {
+            Method m = null;
+            for (Method method : baseAd.getClass().getMethods()) {
+                if (!"registerClickView".equals(method.getName())) continue;
+                Class<?>[] p = method.getParameterTypes();
+                if (p.length == 2 && ViewGroup.class.isAssignableFrom(p[0])
+                        && List.class.isAssignableFrom(p[1])) {
+                    m = method;
+                    break;
+                }
+            }
+            if (m == null) {
+                Log.w(TAG, "registerClickView method not found on " + baseAd.getClass().getName());
+                return false;
+            }
+            m.invoke(baseAd, root, clicks);
+            Log.i(TAG, "FORCE_BIND via registerClickView OK on " + root.getClass().getSimpleName());
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "registerClickView invoke: " + t.getMessage(), t);
+            return false;
+        }
+    }
+
+    private static boolean invokeFbRegisterViewForInteraction(
+            Object fbNative, View root, View mediaView, ImageView icon, List<View> clicks) {
+        try {
             try {
-                nativeAdClass.getMethod("unregisterView").invoke(fbNative);
+                fbNative.getClass().getMethod("unregisterView").invoke(fbNative);
             } catch (Throwable ignored) {
             }
 
-            // registerViewForInteraction(View, MediaView, ImageView, List)
             Method register = null;
-            for (Method m : nativeAdClass.getMethods()) {
+            for (Method m : fbNative.getClass().getMethods()) {
                 if (!"registerViewForInteraction".equals(m.getName())) continue;
                 Class<?>[] p = m.getParameterTypes();
                 if (p.length == 4
@@ -217,27 +292,15 @@ public class TradPlusHelper {
                 }
             }
             if (register == null) {
-                Log.e(TAG, "FORCE_BIND FAIL: no matching registerViewForInteraction");
-                return;
+                Log.e(TAG, "registerViewForInteraction not found");
+                return false;
             }
-            register.invoke(fbNative, interactRoot, mediaView, icon, clickViews);
-
-            // setAdListener for click callback
-            attachFacebookClickListener(fbNative);
-
-            sLastFbRoot = root;
-            sLastCta = cta;
-            sLastTitle = title;
-            sLastMediaWrap = root.findViewById(R.id.tp_native_main_image);
-            sLastMediaView = mediaView;
-            sLastChoices = root.findViewById(R.id.tp_ad_choices_container);
-
-            Log.i(TAG, "FORCE_BIND OK root=" + interactRoot.getClass().getSimpleName()
-                    + " media=" + mediaView.getClass().getName()
-                    + " clickViews=" + clickViews.size()
-                    + " cta=" + (cta != null));
+            register.invoke(fbNative, root, mediaView, icon, clicks);
+            Log.i(TAG, "FORCE_BIND via registerViewForInteraction OK");
+            return true;
         } catch (Throwable t) {
-            Log.e(TAG, "FORCE_BIND EXCEPTION: " + t.getMessage(), t);
+            Log.e(TAG, "registerViewForInteraction invoke: " + t.getMessage(), t);
+            return false;
         }
     }
 
@@ -248,18 +311,17 @@ public class TradPlusHelper {
                     listenerClass.getClassLoader(),
                     new Class<?>[]{listenerClass},
                     (proxy, method, args) -> {
-                        String name = method.getName();
-                        if ("onAdClicked".equals(name)) {
+                        if ("onAdClicked".equals(method.getName())) {
                             Log.i(TAG, ">>> FB NativeAd.onAdClicked → REAL CLICK");
                             scheduleUnlockAfterClick("facebook_sdk");
-                        } else if ("onLoggingImpression".equals(name)) {
+                        } else if ("onLoggingImpression".equals(method.getName())) {
                             Log.i(TAG, "FB onLoggingImpression");
-                        } else if ("onError".equals(name)) {
-                            Log.e(TAG, "FB NativeAdListener onError");
+                        } else if ("onError".equals(method.getName())) {
+                            Log.e(TAG, "FB NativeAdListener onError args="
+                                    + (args != null && args.length > 1 ? String.valueOf(args[1]) : "?"));
                         }
                         return null;
                     });
-            // Prefer setAdListener(NativeAdListener) on NativeAd / NativeAdBase
             Method setListener = null;
             for (Method m : fbNative.getClass().getMethods()) {
                 if ("setAdListener".equals(m.getName()) && m.getParameterTypes().length == 1) {
@@ -276,32 +338,56 @@ public class TradPlusHelper {
         }
     }
 
-    private static Object extractFacebookNativeAd(TPNative tpNative) {
-        if (tpNative == null) return null;
+    private static void rememberLoadedAd(TPNative tpNative, TPBaseAd tpBaseAd) {
+        if (tpNative == null || tpBaseAd == null) return;
+        sBaseAds.put(tpNative, tpBaseAd);
         try {
-            TPCustomNativeAd custom = tpNative.getNativeAd();
-            if (custom == null) {
-                Log.w(TAG, "extract: getNativeAd() null — ad may not be shown yet");
-                return null;
+            Object net = tpBaseAd.getNetworkObj();
+            Log.i(TAG, "rememberLoadedAd base=" + tpBaseAd.getClass().getName()
+                    + " networkObj=" + (net != null ? net.getClass().getName() : "null"));
+            // getNetworkObj() often returns MediaView/View FIRST — pull mFacebookNative field
+            Object fb = extractMFacebookNativeField(tpBaseAd);
+            if (fb == null && net != null
+                    && "com.facebook.ads.NativeAd".equals(net.getClass().getName())) {
+                fb = net;
             }
-            Object net = custom.getCustomNetworkObj();
-            if (net != null && net.getClass().getName().equals("com.facebook.ads.NativeAd")) {
-                Log.i(TAG, "extract via getCustomNetworkObj");
-                return net;
+            if (fb != null) {
+                sFbNatives.put(tpNative, fb);
+                Log.i(TAG, "rememberLoadedAd fbNative STORED " + fb.getClass().getName());
+            } else {
+                Log.w(TAG, "rememberLoadedAd fbNative NOT found on " + tpBaseAd.getClass().getName());
             }
-            TPBaseAd base = custom.getNativeAd();
-            if (base != null) {
-                Object obj = base.getNetworkObj();
-                if (obj != null && obj.getClass().getName().equals("com.facebook.ads.NativeAd")) {
-                    Log.i(TAG, "extract via TPBaseAd.getNetworkObj");
-                    return obj;
+            try {
+                Method getTpView = tpBaseAd.getClass().getMethod("getTPNativeView");
+                Object tpView = getTpView.invoke(tpBaseAd);
+                if (tpView instanceof TPNativeAdView) {
+                    View media = ((TPNativeAdView) tpView).getMediaView();
+                    Log.i(TAG, "rememberLoadedAd mediaView="
+                            + (media != null ? media.getClass().getName() : "null"));
                 }
-                // MediaView itself is sometimes returned for render-type ads
-                Log.w(TAG, "extract networkObj class="
-                        + (obj != null ? obj.getClass().getName() : "null"));
+            } catch (Throwable ignored) {
             }
         } catch (Throwable t) {
-            Log.e(TAG, "extractFacebookNativeAd: " + t.getMessage(), t);
+            Log.w(TAG, "rememberLoadedAd: " + t.getMessage());
+        }
+    }
+
+    /** FacebookNativeAd.getNetworkObj() prefers View; field holds real NativeAd. */
+    private static Object extractMFacebookNativeField(Object baseAd) {
+        Class<?> c = baseAd.getClass();
+        while (c != null) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField("mFacebookNative");
+                f.setAccessible(true);
+                Object v = f.get(baseAd);
+                if (v != null && "com.facebook.ads.NativeAd".equals(v.getClass().getName())) {
+                    return v;
+                }
+            } catch (NoSuchFieldException ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "extractMFacebookNativeField: " + t.getMessage());
+            }
+            c = c.getSuperclass();
         }
         return null;
     }
@@ -361,7 +447,6 @@ public class TradPlusHelper {
         };
     }
 
-    /** Diagnostic only — never unlocks. */
     public static void logTouchHit(float rawX, float rawY, String actionName) {
         if (sLastFbRoot == null || !sLastFbRoot.isShown()) return;
         logIfHit(sLastCta, "CTA", rawX, rawY, actionName);
@@ -435,7 +520,9 @@ public class TradPlusHelper {
             @Override
             public void onAdLoaded(TPAdInfo tpAdInfo, TPBaseAd tpBaseAd) {
                 String source = tpAdInfo != null ? String.valueOf(tpAdInfo.adSourceName) : "?";
-                Log.i(TAG, "onAdLoaded source=" + source + " ready=" + safeIsReady(nativeAd));
+                Log.i(TAG, "onAdLoaded source=" + source + " ready=" + safeIsReady(nativeAd)
+                        + " baseAd=" + (tpBaseAd != null ? tpBaseAd.getClass().getName() : "null"));
+                rememberLoadedAd(nativeAd, tpBaseAd);
                 if (callback != null) callback.onSuccess(nativeAd);
             }
 
