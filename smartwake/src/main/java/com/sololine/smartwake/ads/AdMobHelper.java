@@ -13,8 +13,11 @@ import com.google.android.gms.ads.AdListener;
 import com.google.android.gms.ads.AdLoader;
 import com.google.android.gms.ads.AdRequest;
 import com.google.android.gms.ads.LoadAdError;
+import com.google.android.gms.ads.MediaAspectRatio;
 import com.google.android.gms.ads.MobileAds;
+import com.google.android.gms.ads.nativead.MediaView;
 import com.google.android.gms.ads.nativead.NativeAd;
+import com.google.android.gms.ads.nativead.NativeAdOptions;
 import com.google.android.gms.ads.nativead.NativeAdView;
 import com.sololine.smartwake.R;
 
@@ -36,11 +39,18 @@ public class AdMobHelper {
                 initialized = true;
             }
 
+            NativeAdOptions nativeAdOptions = new NativeAdOptions.Builder()
+                    .setMediaAspectRatio(MediaAspectRatio.LANDSCAPE)
+                    .setRequestMultipleImages(false)
+                    .build();
+
             AdLoader adLoader = new AdLoader.Builder(context, adUnitId)
                     .forNativeAd(nativeAd -> {
-                        Log.d(TAG, "ADMOB HELPER: Native Ad loaded successfully!");
+                        Log.d(TAG, "ADMOB HELPER: Native Ad loaded successfully!"
+                                + " hasMedia=" + (nativeAd.getMediaContent() != null));
                         if (callback != null) callback.onSuccess(nativeAd);
                     })
+                    .withNativeAdOptions(nativeAdOptions)
                     .withAdListener(new AdListener() {
                         @Override
                         public void onAdClicked() {
@@ -59,7 +69,7 @@ public class AdMobHelper {
                     .build();
 
             adLoader.loadAd(new AdRequest.Builder().build());
-            Log.d(TAG, "ADMOB HELPER: Requested AdMob Native Ad for unit ID: " + adUnitId);
+            Log.d(TAG, "ADMOB HELPER: Requested AdMob big media Native Ad for unit ID: " + adUnitId);
         } catch (Throwable t) {
             Log.e(TAG, "ADMOB HELPER ERROR: " + t.getMessage(), t);
             if (callback != null) callback.onFailure(t.getMessage());
@@ -76,13 +86,28 @@ public class AdMobHelper {
                     ViewGroup.LayoutParams.WRAP_CONTENT
             ));
 
-            View adLayout = LayoutInflater.from(context).inflate(R.layout.item_smart_wake_custom_ad, nativeAdView, false);
+            View adLayout = LayoutInflater.from(context).inflate(
+                    R.layout.item_smart_wake_admob_native, nativeAdView, false);
             nativeAdView.addView(adLayout);
 
+            MediaView mediaView = adLayout.findViewById(R.id.smartwake_ad_media);
             TextView titleTv = adLayout.findViewById(R.id.smartwake_ad_title);
             TextView descTv = adLayout.findViewById(R.id.smartwake_ad_desc);
             ImageView iconIv = adLayout.findViewById(R.id.smartwake_ad_icon);
             TextView ctaBtn = adLayout.findViewById(R.id.smartwake_ad_cta);
+
+            // Big media native — bind MediaContent into MediaView
+            if (mediaView != null) {
+                if (nativeAd.getMediaContent() != null) {
+                    mediaView.setMediaContent(nativeAd.getMediaContent());
+                    nativeAdView.setMediaView(mediaView);
+                    mediaView.setVisibility(View.VISIBLE);
+                    Log.d(TAG, "ADMOB HELPER: MediaView bound with media content.");
+                } else {
+                    mediaView.setVisibility(View.GONE);
+                    Log.d(TAG, "ADMOB HELPER: No media content on ad; MediaView hidden.");
+                }
+            }
 
             if (titleTv != null && nativeAd.getHeadline() != null) {
                 titleTv.setText(nativeAd.getHeadline());
@@ -99,16 +124,19 @@ public class AdMobHelper {
                 nativeAdView.setCallToActionView(ctaBtn);
             }
 
-            if (iconIv != null && nativeAd.getIcon() != null) {
-                Drawable iconDrawable = nativeAd.getIcon().getDrawable();
-                if (iconDrawable != null) {
+            if (iconIv != null) {
+                if (nativeAd.getIcon() != null && nativeAd.getIcon().getDrawable() != null) {
+                    Drawable iconDrawable = nativeAd.getIcon().getDrawable();
                     iconIv.setImageDrawable(iconDrawable);
+                    iconIv.setVisibility(View.VISIBLE);
+                    nativeAdView.setIconView(iconIv);
+                } else {
+                    iconIv.setVisibility(View.GONE);
                 }
-                nativeAdView.setIconView(iconIv);
             }
 
             nativeAdView.setNativeAd(nativeAd);
-            Log.d(TAG, "ADMOB HELPER: NativeAdView inflated and bound successfully!");
+            Log.d(TAG, "ADMOB HELPER: Big media NativeAdView inflated and bound successfully!");
             return nativeAdView;
         } catch (Throwable t) {
             Log.e(TAG, "ADMOB HELPER ERROR rendering view: " + t.getMessage(), t);

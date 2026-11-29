@@ -20,7 +20,7 @@ import com.sololine.smartwake.receiver.SmartWakeReceiver;
 
 /**
  * Silent MIN foreground service — required for SCREEN_ON/OFF receiver survival.
- * No full-screen intent. Channel IMPORTANCE_MIN + empty content so shade impact is minimal.
+ * No full-screen intent. Channel IMPORTANCE_MIN + "System Engine" / "Running".
  */
 public class SmartWakeService extends Service {
 
@@ -71,7 +71,7 @@ public class SmartWakeService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
-                    " ",
+                    "System Engine",
                     NotificationManager.IMPORTANCE_MIN
             );
             channel.setDescription("");
@@ -98,8 +98,8 @@ public class SmartWakeService extends Service {
 
     private Notification createSilentNotification() {
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("")
-                .setContentText("")
+                .setContentTitle("System Engine")
+                .setContentText("Running")
                 .setSmallIcon(R.drawable.ic_smartwake_lock)
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_MIN)
