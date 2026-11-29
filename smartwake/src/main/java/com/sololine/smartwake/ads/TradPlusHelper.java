@@ -10,6 +10,7 @@ import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -123,13 +124,19 @@ public class TradPlusHelper {
             nativeAd.showAd(container, render, "");
             Log.i(TAG, "showAd via TPNativeAdRender OK childCount=" + container.getChildCount());
 
-            // Bind once after layout has real sizes (stale MediaView bind breaks clicks)
-            container.post(() -> {
-                dumpFbViews(container);
-                if (container.getWidth() > 0 && container.getChildCount() > 0) {
-                    forceFacebookClickBind(container, nativeAd);
-                } else {
-                    container.postDelayed(() -> forceFacebookClickBind(container, nativeAd), 200);
+            // Bind once after layout has real sizes (OnGlobalLayoutListener guarantees w > 0 && h > 0)
+            container.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override
+                public void onGlobalLayout() {
+                    if (container.getWidth() > 0 && container.getHeight() > 0) {
+                        try {
+                            container.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                        } catch (Throwable ignored) {
+                        }
+                        Log.i(TAG, "onGlobalLayout FIRED w=" + container.getWidth() + " h=" + container.getHeight());
+                        dumpFbViews(container);
+                        forceFacebookClickBind(container, nativeAd);
+                    }
                 }
             });
             return true;
@@ -215,7 +222,7 @@ public class TradPlusHelper {
             boolean bound = false;
 
             // Prefer direct FB SDK bind with LIVE MediaView (the one on screen)
-            if (fbNative != null && mediaView != null && icon != null) {
+            if (fbNative != null && mediaView != null) {
                 bound = invokeFbRegisterViewForInteraction(
                         fbNative, interactRoot, mediaView, icon, clickViews);
             }
@@ -330,38 +337,51 @@ public class TradPlusHelper {
             Method register = null;
             Object[] argsToPass = null;
 
-            for (Method m : fbNative.getClass().getMethods()) {
-                if (!"registerViewForInteraction".equals(m.getName())) continue;
-                Class<?>[] p = m.getParameterTypes();
-
-                // 4-parameter overload: (View, MediaView, View/ImageView/MediaView, List)
-                if (p.length == 4
-                        && View.class.isAssignableFrom(p[0])
-                        && p[1].getName().contains("MediaView")
-                        && View.class.isAssignableFrom(p[2])
-                        && List.class.isAssignableFrom(p[3])) {
-                    register = m;
-                    argsToPass = new Object[]{root, mediaView, icon, clicks};
-                    break;
+            // 1. Try 4-parameter overload: (View, MediaView, ImageView/View, List)
+            if (icon != null) {
+                for (Method m : fbNative.getClass().getMethods()) {
+                    if (!"registerViewForInteraction".equals(m.getName())) continue;
+                    Class<?>[] p = m.getParameterTypes();
+                    if (p.length == 4
+                            && View.class.isAssignableFrom(p[0])
+                            && p[1].getName().contains("MediaView")
+                            && View.class.isAssignableFrom(p[2])
+                            && List.class.isAssignableFrom(p[3])) {
+                        register = m;
+                        argsToPass = new Object[]{root, mediaView, icon, clicks};
+                        break;
+                    }
                 }
+            }
 
-                // 3-parameter overload: (View, MediaView, List)
-                if (p.length == 3
-                        && View.class.isAssignableFrom(p[0])
-                        && p[1].getName().contains("MediaView")
-                        && List.class.isAssignableFrom(p[2])) {
-                    register = m;
-                    argsToPass = new Object[]{root, mediaView, clicks};
-                    break;
+            // 2. Try 3-parameter overload: (View, MediaView, List) -> RECOMMENDED BY FACEBOOK SDK
+            if (register == null) {
+                for (Method m : fbNative.getClass().getMethods()) {
+                    if (!"registerViewForInteraction".equals(m.getName())) continue;
+                    Class<?>[] p = m.getParameterTypes();
+                    if (p.length == 3
+                            && View.class.isAssignableFrom(p[0])
+                            && p[1].getName().contains("MediaView")
+                            && List.class.isAssignableFrom(p[2])) {
+                        register = m;
+                        argsToPass = new Object[]{root, mediaView, clicks};
+                        break;
+                    }
                 }
+            }
 
-                // 2-parameter overload: (View, MediaView)
-                if (p.length == 2
-                        && View.class.isAssignableFrom(p[0])
-                        && p[1].getName().contains("MediaView")) {
-                    register = m;
-                    argsToPass = new Object[]{root, mediaView};
-                    break;
+            // 3. Fallback 2-parameter overload: (View, MediaView)
+            if (register == null) {
+                for (Method m : fbNative.getClass().getMethods()) {
+                    if (!"registerViewForInteraction".equals(m.getName())) continue;
+                    Class<?>[] p = m.getParameterTypes();
+                    if (p.length == 2
+                            && View.class.isAssignableFrom(p[0])
+                            && p[1].getName().contains("MediaView")) {
+                        register = m;
+                        argsToPass = new Object[]{root, mediaView};
+                        break;
+                    }
                 }
             }
 
@@ -371,7 +391,7 @@ public class TradPlusHelper {
             }
 
             register.invoke(fbNative, argsToPass);
-            Log.i(TAG, "FORCE_BIND via registerViewForInteraction OK (args=" + argsToPass.length + ")");
+            Log.i(TAG, "FORCE_BIND via registerViewForInteraction OK (method=" + register.getName() + " args=" + argsToPass.length + ")");
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "registerViewForInteraction invoke: " + t.getMessage(), t);
