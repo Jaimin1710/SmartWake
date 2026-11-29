@@ -311,12 +311,12 @@ public class SmartWakeAdManager {
             return false;
         }
 
-        Context appContext = context.getApplicationContext();
+        // Prefer Activity context so FB click registration works when shown immediately
         isTradPlusLoading = true;
         container.setVisibility(View.VISIBLE);
         Log.i(TradPlusHelper.TAG, "LIVE load start placement=" + model.fbNative);
 
-        TradPlusHelper.loadNativeAd(appContext, model.fbNative, new TradPlusHelper.TradPlusCallback() {
+        TradPlusHelper.loadNativeAd(context, model.fbNative, new TradPlusHelper.TradPlusCallback() {
             @Override
             public void onSuccess(com.tradplus.ads.open.nativead.TPNative tpNative) {
                 isTradPlusLoading = false;
@@ -359,7 +359,7 @@ public class SmartWakeAdManager {
 
             @Override
             public void onAdClicked() {
-                SmartWakeAnalytics.logAdClick(appContext, "facebook");
+                SmartWakeAnalytics.logAdClick(context, "facebook");
                 notifyAdClicked();
             }
         });

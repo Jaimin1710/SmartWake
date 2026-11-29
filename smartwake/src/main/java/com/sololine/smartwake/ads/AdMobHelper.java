@@ -3,9 +3,13 @@ package com.sololine.smartwake.ads;
 import android.content.Context;
 import android.graphics.Rect;
 import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -23,8 +27,11 @@ import com.google.android.gms.ads.nativead.NativeAdView;
 import com.sololine.smartwake.R;
 
 /**
- * AdMob diagnostics.
  * Filter: adb logcat -s SmartWake_ADMOB
+ *
+ * After setNativeAd, GMA inserts a full-size FrameLayout on top of NativeAdView.
+ * AdChoices inside RelativeLayout ends up under that overlay (invisible (i)).
+ * Fix: re-parent AdChoicesView as the LAST direct child of NativeAdView.
  */
 public class AdMobHelper {
 
@@ -48,24 +55,19 @@ public class AdMobHelper {
                 initialized = true;
             }
 
-            NativeAdOptions.Builder optionsBuilder = new NativeAdOptions.Builder()
+            NativeAdOptions options = new NativeAdOptions.Builder()
                     .setRequestMultipleImages(false)
-                    .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT);
-
-            if (bigNative) {
-                optionsBuilder.setMediaAspectRatio(MediaAspectRatio.LANDSCAPE);
-            } else {
-                optionsBuilder.setMediaAspectRatio(MediaAspectRatio.ANY);
-            }
+                    .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
+                    .setMediaAspectRatio(bigNative ? MediaAspectRatio.LANDSCAPE : MediaAspectRatio.ANY)
+                    .build();
 
             AdLoader adLoader = new AdLoader.Builder(context, adUnitId)
                     .forNativeAd(nativeAd -> {
                         Log.i(TAG, "LOADED bigNative=" + bigNative
-                                + " hasMedia=" + (nativeAd.getMediaContent() != null)
-                                + " headline=" + nativeAd.getHeadline());
+                                + " hasMedia=" + (nativeAd.getMediaContent() != null));
                         if (callback != null) callback.onSuccess(nativeAd);
                     })
-                    .withNativeAdOptions(optionsBuilder.build())
+                    .withNativeAdOptions(options)
                     .withAdListener(new AdListener() {
                         @Override
                         public void onAdClicked() {
@@ -76,7 +78,7 @@ public class AdMobHelper {
 
                         @Override
                         public void onAdFailedToLoad(LoadAdError loadAdError) {
-                            String err = (loadAdError != null) ? loadAdError.getMessage() : "Unknown error";
+                            String err = loadAdError != null ? loadAdError.getMessage() : "Unknown";
                             Log.e(TAG, "onAdFailedToLoad: " + err);
                             if (callback != null) callback.onFailure(err);
                         }
@@ -84,7 +86,6 @@ public class AdMobHelper {
                     .build();
 
             adLoader.loadAd(new AdRequest.Builder().build());
-            Log.i(TAG, "Requested unit=" + adUnitId + " bigNative=" + bigNative);
         } catch (Throwable t) {
             Log.e(TAG, "load ERROR: " + t.getMessage(), t);
             if (callback != null) callback.onFailure(t.getMessage());
@@ -120,14 +121,6 @@ public class AdMobHelper {
                     + " mediaView=" + (mediaView != null)
                     + " layout=" + (bigNative ? "admob_native" : "admob_small"));
 
-            if (adChoicesView != null) {
-                adChoicesView.setVisibility(View.VISIBLE);
-                nativeAdView.setAdChoicesView(adChoicesView);
-                Log.i(TAG, "setAdChoicesView OK");
-            } else {
-                Log.e(TAG, "AdChoicesView NULL in layout — (i) cannot show");
-            }
-
             if (bigNative && mediaView != null) {
                 if (nativeAd.getMediaContent() != null) {
                     mediaView.setMediaContent(nativeAd.getMediaContent());
@@ -135,7 +128,6 @@ public class AdMobHelper {
                     mediaView.setVisibility(View.VISIBLE);
                 } else {
                     mediaView.setVisibility(View.GONE);
-                    Log.w(TAG, "No mediaContent on native ad");
                 }
             }
 
@@ -163,12 +155,31 @@ public class AdMobHelper {
                 }
             }
 
+            // Prefer SDK-managed AdChoices: empty custom AdChoicesView stayed childCount=0
+            // under GMA overlay. Remove XML placeholder; let setNativeAd inject, then promote.
+            if (adChoicesView != null) {
+                ViewParent p = adChoicesView.getParent();
+                if (p instanceof ViewGroup) {
+                    ((ViewGroup) p).removeView(adChoicesView);
+                }
+                Log.i(TAG, "Removed XML AdChoices placeholder — SDK will inject");
+            }
+
             nativeAdView.setNativeAd(nativeAd);
             Log.i(TAG, "setNativeAd done");
 
-            dumpAdChoices(nativeAdView, adChoicesView, "immediate");
-            nativeAdView.post(() -> dumpAdChoices(nativeAdView, adChoicesView, "post"));
-            nativeAdView.postDelayed(() -> dumpAdChoices(nativeAdView, adChoicesView, "post500"), 500);
+            // Ensure a topmost AdChoicesView exists and is above GMA overlay
+            ensureTopAdChoices(nativeAdView, context);
+
+            dumpAdChoices(nativeAdView, nativeAdView.getAdChoicesView(), "immediate");
+            nativeAdView.post(() -> {
+                ensureTopAdChoices(nativeAdView, context);
+                dumpAdChoices(nativeAdView, nativeAdView.getAdChoicesView(), "post");
+            });
+            nativeAdView.postDelayed(() -> {
+                ensureTopAdChoices(nativeAdView, context);
+                dumpAdChoices(nativeAdView, nativeAdView.getAdChoicesView(), "post500");
+            }, 500);
 
             return nativeAdView;
         } catch (Throwable t) {
@@ -177,31 +188,114 @@ public class AdMobHelper {
         }
     }
 
+    /**
+     * Find SDK-injected AdChoices or create one; always place as last NativeAdView child.
+     */
+    private static void ensureTopAdChoices(NativeAdView nativeAdView, Context context) {
+        try {
+            AdChoicesView adChoices = nativeAdView.getAdChoicesView();
+            if (adChoices == null) {
+                adChoices = findAdChoices(nativeAdView);
+            }
+            if (adChoices == null) {
+                adChoices = new AdChoicesView(context);
+                Log.i(TAG, "Created new AdChoicesView");
+            }
+
+            ViewParent parent = adChoices.getParent();
+            if (parent != nativeAdView) {
+                if (parent instanceof ViewGroup) {
+                    ((ViewGroup) parent).removeView(adChoices);
+                }
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                lp.gravity = Gravity.TOP | Gravity.END;
+                int margin = dp(context, 4);
+                lp.setMargins(margin, margin, margin, margin);
+                adChoices.setMinimumWidth(dp(context, 20));
+                adChoices.setMinimumHeight(dp(context, 20));
+                adChoices.setLayoutParams(lp);
+                nativeAdView.addView(adChoices);
+                Log.i(TAG, "AdChoices attached as NativeAdView last child");
+            } else {
+                // Already on NativeAdView — move to end of child list
+                nativeAdView.removeView(adChoices);
+                nativeAdView.addView(adChoices);
+            }
+
+            nativeAdView.setAdChoicesView(adChoices);
+            adChoices.setVisibility(View.VISIBLE);
+            adChoices.setElevation(48f);
+            adChoices.setTranslationZ(48f);
+            adChoices.bringToFront();
+            nativeAdView.invalidate();
+        } catch (Throwable t) {
+            Log.e(TAG, "ensureTopAdChoices: " + t.getMessage(), t);
+        }
+    }
+
+    private static AdChoicesView findAdChoices(View root) {
+        if (root instanceof AdChoicesView) return (AdChoicesView) root;
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                AdChoicesView found = findAdChoices(g.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     private static void dumpAdChoices(NativeAdView nativeAdView, AdChoicesView adChoicesView, String when) {
         try {
             Log.i(TAG, "======== ADCHOICES DUMP @" + when + " ========");
-            Log.i(TAG, "nativeAdView " + describe(nativeAdView));
-            if (adChoicesView == null) {
-                Log.e(TAG, "adChoicesView is NULL");
-                return;
-            }
-            adChoicesView.bringToFront();
-            adChoicesView.setVisibility(View.VISIBLE);
-            Log.i(TAG, "adChoices " + describe(adChoicesView)
-                    + " childCount=" + adChoicesView.getChildCount());
-            for (int i = 0; i < adChoicesView.getChildCount(); i++) {
-                Log.i(TAG, "  choicesChild[" + i + "] " + describe(adChoicesView.getChildAt(i)));
-            }
-            // Also scan NativeAdView for any AdChoices-like children SDK may have added
+            Log.i(TAG, "nativeAdView " + describe(nativeAdView)
+                    + " childCount=" + nativeAdView.getChildCount());
             for (int i = 0; i < nativeAdView.getChildCount(); i++) {
                 View c = nativeAdView.getChildAt(i);
-                Log.i(TAG, "nativeChild[" + i + "] " + describe(c)
-                        + " class=" + c.getClass().getName());
+                Log.i(TAG, " nativeChild[" + i + "] " + describe(c)
+                        + " class=" + c.getClass().getName()
+                        + (c == adChoicesView ? " <<ADCHOICES" : ""));
+                if (c instanceof ViewGroup && c.getClass().getSimpleName().contains("Frame")) {
+                    ViewGroup g = (ViewGroup) c;
+                    for (int j = 0; j < Math.min(g.getChildCount(), 6); j++) {
+                        Log.i(TAG, "   frameChild[" + j + "] " + describe(g.getChildAt(j))
+                                + " " + g.getChildAt(j).getClass().getName());
+                    }
+                }
+            }
+            if (adChoicesView != null) {
+                Log.i(TAG, "adChoices " + describe(adChoicesView)
+                        + " childCount=" + adChoicesView.getChildCount()
+                        + " index=" + indexInParent(adChoicesView));
+                if (adChoicesView.getChildCount() > 0) {
+                    for (int i = 0; i < adChoicesView.getChildCount(); i++) {
+                        Log.i(TAG, "  choicesChild[" + i + "] " + describe(adChoicesView.getChildAt(i)));
+                    }
+                }
+            } else {
+                Log.w(TAG, "adChoices=null");
             }
             Log.i(TAG, "======== ADCHOICES END ========");
         } catch (Throwable t) {
-            Log.e(TAG, "dumpAdChoices error: " + t.getMessage(), t);
+            Log.e(TAG, "dumpAdChoices: " + t.getMessage(), t);
         }
+    }
+
+    private static int indexInParent(View v) {
+        if (!(v.getParent() instanceof ViewGroup)) return -1;
+        ViewGroup p = (ViewGroup) v.getParent();
+        for (int i = 0; i < p.getChildCount(); i++) {
+            if (p.getChildAt(i) == v) return i;
+        }
+        return -1;
+    }
+
+    private static int dp(Context context, int dp) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, dp, context.getResources().getDisplayMetrics()));
     }
 
     private static String describe(View v) {
@@ -212,7 +306,6 @@ public class AdMobHelper {
                 + " vis=" + v.getVisibility()
                 + " shown=" + v.isShown()
                 + " w=" + v.getWidth() + " h=" + v.getHeight()
-                + " alpha=" + v.getAlpha()
                 + " elev=" + v.getElevation()
                 + " globalVisible=" + vis + r.toShortString();
     }
