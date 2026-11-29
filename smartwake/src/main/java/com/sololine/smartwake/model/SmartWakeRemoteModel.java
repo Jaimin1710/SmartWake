@@ -21,6 +21,9 @@ public class SmartWakeRemoteModel {
     public String admobNative = "";
     public String fbNative = "";
 
+    /** true = AdMob big media native; false = small (icon + text) native. Server: admob_big_native */
+    public boolean admobBigNative = true;
+
     // Custom Native Ad List (Cycled 1 by 1)
     public static class CustomNativeAd {
         public String title = "";

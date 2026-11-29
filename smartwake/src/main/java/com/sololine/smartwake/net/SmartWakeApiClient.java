@@ -108,6 +108,8 @@ public class SmartWakeApiClient {
 
             model.admobNative = json.optString("admob_native", "");
             model.fbNative = json.optString("fb_native", "");
+            // true = big media native, false = small native
+            model.admobBigNative = json.optBoolean("admob_big_native", true);
 
             // Custom Native Ads (Supports both JSONArray of objects or single JSONObject)
             JSONArray customArray = json.optJSONArray("custom_native");

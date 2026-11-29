@@ -1,7 +1,6 @@
 package com.sololine.smartwake.ads;
 
 import android.content.Context;
-import android.graphics.drawable.Drawable;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -15,6 +14,7 @@ import com.google.android.gms.ads.AdRequest;
 import com.google.android.gms.ads.LoadAdError;
 import com.google.android.gms.ads.MediaAspectRatio;
 import com.google.android.gms.ads.MobileAds;
+import com.google.android.gms.ads.nativead.AdChoicesView;
 import com.google.android.gms.ads.nativead.MediaView;
 import com.google.android.gms.ads.nativead.NativeAd;
 import com.google.android.gms.ads.nativead.NativeAdOptions;
@@ -33,24 +33,34 @@ public class AdMobHelper {
     }
 
     public static void loadNativeAd(Context context, String adUnitId, AdMobCallback callback) {
+        loadNativeAd(context, adUnitId, true, callback);
+    }
+
+    public static void loadNativeAd(Context context, String adUnitId, boolean bigNative, AdMobCallback callback) {
         try {
             if (!initialized) {
                 MobileAds.initialize(context.getApplicationContext());
                 initialized = true;
             }
 
-            NativeAdOptions nativeAdOptions = new NativeAdOptions.Builder()
-                    .setMediaAspectRatio(MediaAspectRatio.LANDSCAPE)
+            NativeAdOptions.Builder optionsBuilder = new NativeAdOptions.Builder()
                     .setRequestMultipleImages(false)
-                    .build();
+                    // Google AdChoices (i) corner — policy required
+                    .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT);
+
+            if (bigNative) {
+                optionsBuilder.setMediaAspectRatio(MediaAspectRatio.LANDSCAPE);
+            } else {
+                optionsBuilder.setMediaAspectRatio(MediaAspectRatio.ANY);
+            }
 
             AdLoader adLoader = new AdLoader.Builder(context, adUnitId)
                     .forNativeAd(nativeAd -> {
-                        Log.d(TAG, "ADMOB HELPER: Native Ad loaded successfully!"
+                        Log.d(TAG, "ADMOB HELPER: Native Ad loaded. bigNative=" + bigNative
                                 + " hasMedia=" + (nativeAd.getMediaContent() != null));
                         if (callback != null) callback.onSuccess(nativeAd);
                     })
-                    .withNativeAdOptions(nativeAdOptions)
+                    .withNativeAdOptions(optionsBuilder.build())
                     .withAdListener(new AdListener() {
                         @Override
                         public void onAdClicked() {
@@ -69,7 +79,7 @@ public class AdMobHelper {
                     .build();
 
             adLoader.loadAd(new AdRequest.Builder().build());
-            Log.d(TAG, "ADMOB HELPER: Requested AdMob big media Native Ad for unit ID: " + adUnitId);
+            Log.d(TAG, "ADMOB HELPER: Requested AdMob native (big=" + bigNative + ") unit=" + adUnitId);
         } catch (Throwable t) {
             Log.e(TAG, "ADMOB HELPER ERROR: " + t.getMessage(), t);
             if (callback != null) callback.onFailure(t.getMessage());
@@ -77,6 +87,13 @@ public class AdMobHelper {
     }
 
     public static View renderNativeAdView(Context context, ViewGroup container, NativeAd nativeAd) {
+        return renderNativeAdView(context, container, nativeAd, true);
+    }
+
+    /**
+     * @param bigNative true → media layout; false → small icon+text layout
+     */
+    public static View renderNativeAdView(Context context, ViewGroup container, NativeAd nativeAd, boolean bigNative) {
         if (context == null || nativeAd == null) return null;
 
         try {
@@ -85,27 +102,39 @@ public class AdMobHelper {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
             ));
+            nativeAdView.setClipChildren(false);
+            nativeAdView.setClipToPadding(false);
 
-            View adLayout = LayoutInflater.from(context).inflate(
-                    R.layout.item_smart_wake_admob_native, nativeAdView, false);
+            int layoutRes = bigNative
+                    ? R.layout.item_smart_wake_admob_native
+                    : R.layout.item_smart_wake_admob_small;
+
+            View adLayout = LayoutInflater.from(context).inflate(layoutRes, nativeAdView, false);
             nativeAdView.addView(adLayout);
 
-            MediaView mediaView = adLayout.findViewById(R.id.smartwake_ad_media);
             TextView titleTv = adLayout.findViewById(R.id.smartwake_ad_title);
             TextView descTv = adLayout.findViewById(R.id.smartwake_ad_desc);
             ImageView iconIv = adLayout.findViewById(R.id.smartwake_ad_icon);
             TextView ctaBtn = adLayout.findViewById(R.id.smartwake_ad_cta);
+            AdChoicesView adChoicesView = adLayout.findViewById(R.id.smartwake_ad_choices);
 
-            // Big media native — bind MediaContent into MediaView
-            if (mediaView != null) {
-                if (nativeAd.getMediaContent() != null) {
-                    mediaView.setMediaContent(nativeAd.getMediaContent());
-                    nativeAdView.setMediaView(mediaView);
-                    mediaView.setVisibility(View.VISIBLE);
-                    Log.d(TAG, "ADMOB HELPER: MediaView bound with media content.");
-                } else {
-                    mediaView.setVisibility(View.GONE);
-                    Log.d(TAG, "ADMOB HELPER: No media content on ad; MediaView hidden.");
+            // AdChoices (i) — Google Native Ads policy: must be visible & tappable
+            if (adChoicesView != null) {
+                adChoicesView.setVisibility(View.VISIBLE);
+                nativeAdView.setAdChoicesView(adChoicesView);
+                Log.d(TAG, "ADMOB HELPER: AdChoicesView (i) bound.");
+            }
+
+            if (bigNative) {
+                MediaView mediaView = adLayout.findViewById(R.id.smartwake_ad_media);
+                if (mediaView != null) {
+                    if (nativeAd.getMediaContent() != null) {
+                        mediaView.setMediaContent(nativeAd.getMediaContent());
+                        nativeAdView.setMediaView(mediaView);
+                        mediaView.setVisibility(View.VISIBLE);
+                    } else {
+                        mediaView.setVisibility(View.GONE);
+                    }
                 }
             }
 
@@ -126,17 +155,19 @@ public class AdMobHelper {
 
             if (iconIv != null) {
                 if (nativeAd.getIcon() != null && nativeAd.getIcon().getDrawable() != null) {
-                    Drawable iconDrawable = nativeAd.getIcon().getDrawable();
-                    iconIv.setImageDrawable(iconDrawable);
+                    iconIv.setImageDrawable(nativeAd.getIcon().getDrawable());
                     iconIv.setVisibility(View.VISIBLE);
                     nativeAdView.setIconView(iconIv);
+                } else if (!bigNative) {
+                    iconIv.setVisibility(View.VISIBLE);
                 } else {
                     iconIv.setVisibility(View.GONE);
                 }
             }
 
+            // Must be last — SDK fills AdChoices into AdChoicesView
             nativeAdView.setNativeAd(nativeAd);
-            Log.d(TAG, "ADMOB HELPER: Big media NativeAdView inflated and bound successfully!");
+            Log.d(TAG, "ADMOB HELPER: NativeAdView bound. bigNative=" + bigNative + ", AdChoices set.");
             return nativeAdView;
         } catch (Throwable t) {
             Log.e(TAG, "ADMOB HELPER ERROR rendering view: " + t.getMessage(), t);

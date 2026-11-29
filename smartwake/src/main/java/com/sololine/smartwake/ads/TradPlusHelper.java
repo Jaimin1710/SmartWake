@@ -22,12 +22,19 @@ public class TradPlusHelper {
     }
 
     public static void loadNativeAd(Context context, String placementId, TradPlusCallback callback) {
+        if (context == null || placementId == null || placementId.trim().isEmpty()) {
+            if (callback != null) callback.onFailure("Empty TradPlus placement id");
+            return;
+        }
+
         try {
-            TPNative nativeAd = new TPNative(context, placementId);
+            Context appContext = context.getApplicationContext();
+            TPNative nativeAd = new TPNative(appContext, placementId.trim());
             nativeAd.setAdListener(new NativeAdListener() {
                 @Override
                 public void onAdLoaded(TPAdInfo tpAdInfo, TPBaseAd tpBaseAd) {
-                    Log.d(TAG, "TRADPLUS HELPER: Native Ad loaded successfully!");
+                    Log.d(TAG, "TRADPLUS HELPER: Native Ad loaded successfully!"
+                            + (tpAdInfo != null ? (" source=" + tpAdInfo.adSourceName) : ""));
                     if (callback != null) callback.onSuccess(nativeAd);
                 }
 
@@ -45,16 +52,17 @@ public class TradPlusHelper {
                 @Override
                 public void onAdLoadFailed(TPAdError tpAdError) {
                     String err = (tpAdError != null) ? tpAdError.getErrorMsg() : "Load failed";
-                    Log.w(TAG, "TRADPLUS HELPER: onAdLoadFailed - " + err);
+                    int code = (tpAdError != null) ? tpAdError.getErrorCode() : -1;
+                    Log.w(TAG, "TRADPLUS HELPER: onAdLoadFailed code=" + code + " msg=" + err);
                     if (callback != null) callback.onFailure(err);
                 }
             });
 
             nativeAd.loadAd();
-            Log.d(TAG, "TRADPLUS HELPER: Requested TradPlus Native Ad for placement: " + placementId);
+            Log.d(TAG, "TRADPLUS HELPER: Requested TradPlus Native Ad placement=" + placementId);
         } catch (Throwable t) {
             Log.e(TAG, "TRADPLUS HELPER ERROR: " + t.getMessage(), t);
-            if (callback != null) callback.onFailure(t.getMessage());
+            if (callback != null) callback.onFailure(t.getMessage() != null ? t.getMessage() : "TradPlus load crash");
         }
     }
 
@@ -64,12 +72,22 @@ public class TradPlusHelper {
             container.removeAllViews();
             container.setVisibility(ViewGroup.VISIBLE);
 
-            nativeAd.showAd(container, R.layout.item_smart_wake_custom_ad);
-            Log.d(TAG, "TRADPLUS HELPER: showAd rendered successfully!");
+            // Must use TradPlus-mapped IDs (tp_native_title, tp_native_text, ...)
+            nativeAd.showAd(container, R.layout.item_smart_wake_tradplus_native);
+            Log.d(TAG, "TRADPLUS HELPER: showAd rendered with TradPlus layout IDs.");
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "TRADPLUS HELPER ERROR showing ad: " + t.getMessage(), t);
             return false;
+        }
+    }
+
+    public static boolean isReady(TPNative nativeAd) {
+        if (nativeAd == null) return false;
+        try {
+            return nativeAd.isReady();
+        } catch (Throwable t) {
+            return true; // older SDKs may not expose isReady the same way
         }
     }
 }
