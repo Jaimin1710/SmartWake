@@ -328,24 +328,50 @@ public class TradPlusHelper {
             }
 
             Method register = null;
+            Object[] argsToPass = null;
+
             for (Method m : fbNative.getClass().getMethods()) {
                 if (!"registerViewForInteraction".equals(m.getName())) continue;
                 Class<?>[] p = m.getParameterTypes();
+
+                // 4-parameter overload: (View, MediaView, View/ImageView/MediaView, List)
                 if (p.length == 4
                         && View.class.isAssignableFrom(p[0])
                         && p[1].getName().contains("MediaView")
-                        && ImageView.class.isAssignableFrom(p[2])
+                        && View.class.isAssignableFrom(p[2])
                         && List.class.isAssignableFrom(p[3])) {
                     register = m;
+                    argsToPass = new Object[]{root, mediaView, icon, clicks};
+                    break;
+                }
+
+                // 3-parameter overload: (View, MediaView, List)
+                if (p.length == 3
+                        && View.class.isAssignableFrom(p[0])
+                        && p[1].getName().contains("MediaView")
+                        && List.class.isAssignableFrom(p[2])) {
+                    register = m;
+                    argsToPass = new Object[]{root, mediaView, clicks};
+                    break;
+                }
+
+                // 2-parameter overload: (View, MediaView)
+                if (p.length == 2
+                        && View.class.isAssignableFrom(p[0])
+                        && p[1].getName().contains("MediaView")) {
+                    register = m;
+                    argsToPass = new Object[]{root, mediaView};
                     break;
                 }
             }
+
             if (register == null) {
-                Log.e(TAG, "registerViewForInteraction not found");
+                Log.e(TAG, "registerViewForInteraction method signature not found on " + fbNative.getClass().getName());
                 return false;
             }
-            register.invoke(fbNative, root, mediaView, icon, clicks);
-            Log.i(TAG, "FORCE_BIND via registerViewForInteraction OK");
+
+            register.invoke(fbNative, argsToPass);
+            Log.i(TAG, "FORCE_BIND via registerViewForInteraction OK (args=" + argsToPass.length + ")");
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "registerViewForInteraction invoke: " + t.getMessage(), t);
