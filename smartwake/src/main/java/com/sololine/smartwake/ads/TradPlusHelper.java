@@ -6,8 +6,10 @@ import android.content.ContextWrapper;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -17,6 +19,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import com.sololine.smartwake.R;
+import com.tradplus.ads.base.adapter.nativead.TPNativeAdView;
 import com.tradplus.ads.base.bean.TPAdError;
 import com.tradplus.ads.base.bean.TPAdInfo;
 import com.tradplus.ads.base.bean.TPBaseAd;
@@ -27,15 +30,19 @@ import com.tradplus.ads.open.nativead.TPNativeAdRender;
 /**
  * Filter: adb logcat -s SmartWake_FB
  *
- * Correct TPNativeAdRender pattern: ONLY override createAdLayoutView() and call
- * setXxxView(..., true) there. Default renderAdView() swaps ImageView→MediaView
- * and registers Facebook clickables. Do NOT setOnClickListener after show — that
- * replaces FB's registerViewForInteraction listeners.
+ * FacebookNativeAd.registerClickView() ONLY calls registerViewForInteraction when
+ * findViewWithTag("tp_icon") returns an ImageView in the live tree. If TradPlus
+ * replaces the icon view during render, the tag is left on a DETACHED view →
+ * clicks never register → CTA unlocks via fallback but Play Store never opens.
  */
 public class TradPlusHelper {
 
     public static final String TAG = "SmartWake_FB";
+    private static final String TAG_ICON = "tp_icon";
+    private static final String TAG_ADCHOICES = "tp_adchoices";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    /** Keep Activity alive so FB can start Play Store / browser before unlock. */
+    private static final long UNLOCK_AFTER_CLICK_MS = 900;
 
     private static View sLastFbRoot;
     private static View sLastCta;
@@ -45,6 +52,7 @@ public class TradPlusHelper {
     private static View sLastMediaView;
     private static long sLastManualAt;
     private static volatile boolean sSdkClickFired;
+    private static volatile boolean sUnlockScheduled;
 
     public interface TradPlusCallback {
         void onSuccess(TPNative tpNative);
@@ -82,13 +90,16 @@ public class TradPlusHelper {
             return false;
         }
         try {
+            sSdkClickFired = false;
+            sUnlockScheduled = false;
+
             nativeAd.setAdListener(createListener(nativeAd, new TradPlusCallback() {
                 @Override public void onSuccess(TPNative tpNative) { }
                 @Override public void onFailure(String reason) { }
                 @Override
                 public void onAdClicked() {
-                    Log.i(TAG, ">>> CLICK callback → unlock");
-                    MAIN.post(SmartWakeAdManager::notifyAdClicked);
+                    Log.i(TAG, ">>> CLICK callback → delayed unlock");
+                    scheduleUnlockAfterClick("listener");
                 }
             }));
 
@@ -97,11 +108,21 @@ public class TradPlusHelper {
             container.setClickable(false);
             container.setFocusable(false);
 
-            TPNativeAdRender render = createClickableRender(container.getContext());
+            // MUST use Activity context so FB startActivity for click destination works
+            Context inflateCtx = resolveActivityContext(container.getContext());
+            if (!(inflateCtx instanceof Activity)) {
+                inflateCtx = resolveActivityContext(context);
+            }
+            Log.i(TAG, "show inflateCtx=" + inflateCtx.getClass().getSimpleName());
+
+            TPNativeAdRender render = createClickableRender(inflateCtx);
             nativeAd.showAd(container, render, "");
             Log.i(TAG, "showAd via TPNativeAdRender OK childCount=" + container.getChildCount());
 
-            container.post(() -> dumpFbViews(container));
+            container.post(() -> {
+                dumpFbViews(container);
+                verifyFbClickRegistration(container);
+            });
             container.postDelayed(() -> dumpFbViews(container), 500);
             return true;
         } catch (Throwable t) {
@@ -110,7 +131,10 @@ public class TradPlusHelper {
                 container.removeAllViews();
                 nativeAd.showAd(container, R.layout.item_smart_wake_tradplus_native, "");
                 Log.i(TAG, "showAd layout-id fallback OK");
-                container.post(() -> dumpFbViews(container));
+                container.post(() -> {
+                    dumpFbViews(container);
+                    verifyFbClickRegistration(container);
+                });
                 return true;
             } catch (Throwable t2) {
                 Log.e(TAG, "showAd fallback failed: " + t2.getMessage(), t2);
@@ -120,10 +144,10 @@ public class TradPlusHelper {
     }
 
     /**
-     * Official pattern: set views in createAdLayoutView only; let default renderAdView bind MediaView.
+     * createAdLayoutView sets assets; renderAdView tags LIVE tree after MediaView/icon swap
+     * so Facebook findViewWithTag("tp_icon") succeeds and registerViewForInteraction runs.
      */
-    private static TPNativeAdRender createClickableRender(Context context) {
-        final Context inflateCtx = context.getApplicationContext();
+    private static TPNativeAdRender createClickableRender(Context inflateCtx) {
         return new TPNativeAdRender() {
             @Override
             public ViewGroup createAdLayoutView() {
@@ -138,7 +162,9 @@ public class TradPlusHelper {
                 FrameLayout choices = root.findViewById(R.id.tp_ad_choices_container);
                 ImageView choiceImg = root.findViewById(R.id.tp_native_ad_choice);
 
-                // true = add to clickViews → FB registerViewForInteraction
+                if (icon != null) icon.setTag(TAG_ICON);
+                if (choices != null) choices.setTag(TAG_ADCHOICES);
+
                 if (mainImage != null) setImageView(mainImage, true);
                 if (icon != null) setIconView(icon, true);
                 if (title != null) setTitleView(title, true);
@@ -148,11 +174,56 @@ public class TradPlusHelper {
                 if (choiceImg != null) setAdChoiceView(choiceImg, false);
 
                 Log.i(TAG, "createAdLayoutView clickViews=" + getClickViews().size()
-                        + " hasImage=" + (mainImage != null)
-                        + " hasCta=" + (cta != null));
+                        + " iconTag=" + (icon != null ? icon.getTag() : null));
+                return root;
+            }
+
+            @Override
+            public ViewGroup renderAdView(TPNativeAdView tpNativeAdView) {
+                ViewGroup root = super.renderAdView(tpNativeAdView);
+                // Re-tag LIVE hierarchy after SDK may have replaced icon/MediaView
+                tagFbClickViews(root);
+                Log.i(TAG, "renderAdView live tp_icon="
+                        + (root.findViewWithTag(TAG_ICON) != null)
+                        + " media=" + (tpNativeAdView != null && tpNativeAdView.getMediaView() != null)
+                        + " clickViews=" + getClickViews().size());
                 return root;
             }
         };
+    }
+
+    private static void tagFbClickViews(View root) {
+        if (root == null) return;
+        View icon = root.findViewById(R.id.tp_native_icon_image);
+        if (icon != null) {
+            icon.setTag(TAG_ICON);
+        } else if (root instanceof ViewGroup) {
+            // Fallback: first ImageView under body row
+            View body = root.findViewById(R.id.tp_native_body_row);
+            if (body instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) body;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View c = g.getChildAt(i);
+                    if (c instanceof ImageView) {
+                        c.setTag(TAG_ICON);
+                        break;
+                    }
+                }
+            }
+        }
+        View choices = root.findViewById(R.id.tp_ad_choices_container);
+        if (choices != null) choices.setTag(TAG_ADCHOICES);
+    }
+
+    private static void verifyFbClickRegistration(ViewGroup container) {
+        try {
+            View tagged = container.findViewWithTag(TAG_ICON);
+            Log.i(TAG, "VERIFY tp_icon in tree=" + (tagged != null)
+                    + " " + describeView(tagged)
+                    + " media=" + describeView(sLastMediaView));
+        } catch (Throwable t) {
+            Log.e(TAG, "verifyFbClickRegistration: " + t.getMessage(), t);
+        }
     }
 
     public static void logTouchHit(float rawX, float rawY, String actionName) {
@@ -163,30 +234,79 @@ public class TradPlusHelper {
         logIfHit(sLastChoices, "ADCHOICES", rawX, rawY, actionName);
         logIfHit(sLastFbRoot, "AD_ROOT", rawX, rawY, actionName);
 
-        // Soft fallback only when SDK onAdClicked stays silent (do not replace OnClickListener)
-        if ("UP".equals(actionName) && sLastCta != null && sLastCta.isShown()) {
-            Rect r = new Rect();
-            if (sLastCta.getGlobalVisibleRect(r) && r.contains((int) rawX, (int) rawY)) {
-                long now = System.currentTimeMillis();
-                if (now - sLastManualAt > 800) {
-                    sLastManualAt = now;
-                    sSdkClickFired = false;
-                    MAIN.postDelayed(() -> {
-                        if (sSdkClickFired) {
-                            Log.i(TAG, "MANUAL_FALLBACK skipped — SDK onAdClicked already fired");
-                            return;
-                        }
-                        Log.i(TAG, "MANUAL_FALLBACK CTA→MediaView.performClick + unlock");
-                        View media = sLastMediaView != null ? sLastMediaView : findMediaView(sLastMediaWrap);
-                        if (media != null) {
-                            boolean ok = media.performClick();
-                            Log.i(TAG, "MediaView.performClick=" + ok + " " + media.getClass().getName());
-                        }
-                        MAIN.post(SmartWakeAdManager::notifyAdClicked);
-                    }, 250);
-                }
+        if (!"UP".equals(actionName)) return;
+
+        boolean hitClickableAsset =
+                hit(sLastCta, rawX, rawY)
+                        || hit(sLastTitle, rawX, rawY)
+                        || hit(sLastMediaWrap, rawX, rawY)
+                        || hit(findIcon(), rawX, rawY);
+        if (!hitClickableAsset) return;
+
+        long now = System.currentTimeMillis();
+        if (now - sLastManualAt < 800) return;
+        sLastManualAt = now;
+
+        // Give FB SDK a moment to fire onAdClicked from the real touch
+        MAIN.postDelayed(() -> {
+            if (sSdkClickFired) {
+                Log.i(TAG, "SDK click OK — unlock already scheduled");
+                return;
             }
+            Log.i(TAG, "MANUAL_FALLBACK → synthetic MediaView click then delayed unlock");
+            fireSyntheticMediaClick();
+            scheduleUnlockAfterClick("manual");
+        }, 280);
+    }
+
+    private static View findIcon() {
+        if (sLastFbRoot == null) return null;
+        return sLastFbRoot.findViewById(R.id.tp_native_icon_image);
+    }
+
+    private static boolean hit(View v, float rawX, float rawY) {
+        if (v == null || !v.isShown()) return false;
+        Rect r = new Rect();
+        return v.getGlobalVisibleRect(r) && r.contains((int) rawX, (int) rawY);
+    }
+
+    /**
+     * FB often ignores View.performClick(); needs a real DOWN/UP on MediaView
+     * that was passed to registerViewForInteraction.
+     */
+    private static void fireSyntheticMediaClick() {
+        try {
+            View media = sLastMediaView != null ? sLastMediaView : findMediaView(sLastMediaWrap);
+            if (media == null) {
+                Log.w(TAG, "No MediaView for synthetic click");
+                return;
+            }
+            int w = Math.max(media.getWidth(), 1);
+            int h = Math.max(media.getHeight(), 1);
+            float x = w / 2f;
+            float y = h / 2f;
+            long t = SystemClock.uptimeMillis();
+            MotionEvent down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0);
+            MotionEvent up = MotionEvent.obtain(t, t + 40, MotionEvent.ACTION_UP, x, y, 0);
+            boolean d = media.dispatchTouchEvent(down);
+            boolean u = media.dispatchTouchEvent(up);
+            down.recycle();
+            up.recycle();
+            Log.i(TAG, "synthetic MediaView touch down=" + d + " up=" + u
+                    + " " + media.getClass().getName());
+        } catch (Throwable t) {
+            Log.e(TAG, "fireSyntheticMediaClick: " + t.getMessage(), t);
         }
+    }
+
+    private static void scheduleUnlockAfterClick(String reason) {
+        if (sUnlockScheduled) return;
+        sUnlockScheduled = true;
+        Log.i(TAG, "schedule unlock in " + UNLOCK_AFTER_CLICK_MS + "ms reason=" + reason);
+        MAIN.postDelayed(() -> {
+            Log.i(TAG, "delayed unlock fire reason=" + reason + " sdkClick=" + sSdkClickFired);
+            SmartWakeAdManager.notifyAdClicked();
+        }, UNLOCK_AFTER_CLICK_MS);
     }
 
     private static void dumpFbViews(ViewGroup container) {
@@ -204,11 +324,13 @@ public class TradPlusHelper {
             sLastMediaWrap = root.findViewById(R.id.tp_native_main_image);
             sLastChoices = root.findViewById(R.id.tp_ad_choices_container);
             sLastMediaView = findMediaView(sLastMediaWrap);
+            tagFbClickViews(root);
             Log.i(TAG, "FIND cta=" + describeView(sLastCta));
             Log.i(TAG, "FIND title=" + describeView(sLastTitle));
             Log.i(TAG, "FIND mediaWrap=" + describeView(sLastMediaWrap));
             Log.i(TAG, "FIND mediaView=" + describeView(sLastMediaView));
             Log.i(TAG, "FIND choices=" + describeView(sLastChoices));
+            Log.i(TAG, "FIND tp_icon tag=" + describeView(root.findViewWithTag(TAG_ICON)));
             Log.i(TAG, "======== FB DUMP END ========");
         } catch (Throwable t) {
             Log.e(TAG, "dumpFbViews: " + t.getMessage(), t);
@@ -238,7 +360,7 @@ public class TradPlusHelper {
             if (c instanceof Activity) return c;
             c = ((ContextWrapper) c).getBaseContext();
         }
-        return context.getApplicationContext();
+        return context != null ? context.getApplicationContext() : null;
     }
 
     private static void logIfHit(View v, String name, float rawX, float rawY, String actionName) {
@@ -278,6 +400,7 @@ public class TradPlusHelper {
         ViewParent p = v.getParent();
         return v.getClass().getSimpleName()
                 + " id=" + idName
+                + " tag=" + v.getTag()
                 + " vis=" + v.getVisibility()
                 + " clickable=" + v.isClickable()
                 + " w=" + v.getWidth() + " h=" + v.getHeight()
@@ -299,7 +422,7 @@ public class TradPlusHelper {
                 sSdkClickFired = true;
                 Log.i(TAG, ">>> onAdClicked SDK FIRED source="
                         + (tpAdInfo != null ? tpAdInfo.adSourceName : "?"));
-                MAIN.post(SmartWakeAdManager::notifyAdClicked);
+                scheduleUnlockAfterClick("sdk");
                 if (callback != null) callback.onAdClicked();
             }
 

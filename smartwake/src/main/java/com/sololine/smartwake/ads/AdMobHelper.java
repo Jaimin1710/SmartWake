@@ -155,29 +155,36 @@ public class AdMobHelper {
                 }
             }
 
-            // Prefer SDK-managed AdChoices: empty custom AdChoicesView stayed childCount=0
-            // under GMA overlay. Remove XML placeholder; let setNativeAd inject, then promote.
-            if (adChoicesView != null) {
-                ViewParent p = adChoicesView.getParent();
-                if (p instanceof ViewGroup) {
-                    ((ViewGroup) p).removeView(adChoicesView);
-                }
-                Log.i(TAG, "Removed XML AdChoices placeholder — SDK will inject");
+            // AdChoices MUST be set BEFORE setNativeAd or childCount stays 0 (no (i) icon)
+            if (adChoicesView == null) {
+                adChoicesView = new AdChoicesView(context);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                lp.gravity = Gravity.TOP | Gravity.END;
+                int margin = dp(context, 4);
+                lp.setMargins(margin, margin, margin, margin);
+                adChoicesView.setMinimumWidth(dp(context, 20));
+                adChoicesView.setMinimumHeight(dp(context, 20));
+                nativeAdView.addView(adChoicesView, lp);
             }
+            adChoicesView.setVisibility(View.VISIBLE);
+            nativeAdView.setAdChoicesView(adChoicesView);
+            Log.i(TAG, "setAdChoicesView OK (before setNativeAd)");
 
             nativeAdView.setNativeAd(nativeAd);
             Log.i(TAG, "setNativeAd done");
 
-            // Ensure a topmost AdChoicesView exists and is above GMA overlay
-            ensureTopAdChoices(nativeAdView, context);
-
+            // GMA overlay FrameLayout is added on top — keep re-asserting AdChoices as last child
+            bringAdChoicesAboveOverlay(nativeAdView);
             dumpAdChoices(nativeAdView, nativeAdView.getAdChoicesView(), "immediate");
             nativeAdView.post(() -> {
-                ensureTopAdChoices(nativeAdView, context);
+                bringAdChoicesAboveOverlay(nativeAdView);
                 dumpAdChoices(nativeAdView, nativeAdView.getAdChoicesView(), "post");
             });
             nativeAdView.postDelayed(() -> {
-                ensureTopAdChoices(nativeAdView, context);
+                bringAdChoicesAboveOverlay(nativeAdView);
                 dumpAdChoices(nativeAdView, nativeAdView.getAdChoicesView(), "post500");
             }, 500);
 
@@ -188,51 +195,50 @@ public class AdMobHelper {
         }
     }
 
-    /**
-     * Find SDK-injected AdChoices or create one; always place as last NativeAdView child.
-     */
-    private static void ensureTopAdChoices(NativeAdView nativeAdView, Context context) {
+    /** Move AdChoices to last NativeAdView child so it draws above GMA's full-size overlay. */
+    private static void bringAdChoicesAboveOverlay(NativeAdView nativeAdView) {
         try {
             AdChoicesView adChoices = nativeAdView.getAdChoicesView();
-            if (adChoices == null) {
-                adChoices = findAdChoices(nativeAdView);
-            }
-            if (adChoices == null) {
-                adChoices = new AdChoicesView(context);
-                Log.i(TAG, "Created new AdChoicesView");
-            }
+            if (adChoices == null) adChoices = findAdChoices(nativeAdView);
+            if (adChoices == null) return;
 
             ViewParent parent = adChoices.getParent();
-            if (parent != nativeAdView) {
-                if (parent instanceof ViewGroup) {
-                    ((ViewGroup) parent).removeView(adChoices);
-                }
+            if (parent instanceof ViewGroup && parent != nativeAdView) {
+                ((ViewGroup) parent).removeView(adChoices);
                 FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                 );
                 lp.gravity = Gravity.TOP | Gravity.END;
-                int margin = dp(context, 4);
-                lp.setMargins(margin, margin, margin, margin);
-                adChoices.setMinimumWidth(dp(context, 20));
-                adChoices.setMinimumHeight(dp(context, 20));
                 adChoices.setLayoutParams(lp);
                 nativeAdView.addView(adChoices);
-                Log.i(TAG, "AdChoices attached as NativeAdView last child");
-            } else {
-                // Already on NativeAdView — move to end of child list
-                nativeAdView.removeView(adChoices);
-                nativeAdView.addView(adChoices);
+                nativeAdView.setAdChoicesView(adChoices);
+            } else if (parent == nativeAdView) {
+                int last = nativeAdView.getChildCount() - 1;
+                if (last >= 0 && nativeAdView.getChildAt(last) != adChoices) {
+                    nativeAdView.removeView(adChoices);
+                    nativeAdView.addView(adChoices);
+                }
             }
 
-            nativeAdView.setAdChoicesView(adChoices);
             adChoices.setVisibility(View.VISIBLE);
-            adChoices.setElevation(48f);
-            adChoices.setTranslationZ(48f);
+            adChoices.setElevation(64f);
+            adChoices.setTranslationZ(64f);
             adChoices.bringToFront();
+            // Overlay must not eat AdChoices taps
+            for (int i = 0; i < nativeAdView.getChildCount(); i++) {
+                View c = nativeAdView.getChildAt(i);
+                if (c != adChoices && c instanceof FrameLayout
+                        && c.getClass() == FrameLayout.class) {
+                    c.setClickable(false);
+                    c.setFocusable(false);
+                }
+            }
             nativeAdView.invalidate();
+            Log.i(TAG, "AdChoices brought above overlay index=" + indexInParent(adChoices)
+                    + " childCount=" + adChoices.getChildCount());
         } catch (Throwable t) {
-            Log.e(TAG, "ensureTopAdChoices: " + t.getMessage(), t);
+            Log.e(TAG, "bringAdChoicesAboveOverlay: " + t.getMessage(), t);
         }
     }
 
