@@ -1,33 +1,47 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Small AdMob — AdChoices (i) attached on NativeAdView by AdMobHelper -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Root MUST be NativeAdView for AdChoices (i) -->
+<com.google.android.gms.ads.nativead.NativeAdView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_smartwake_card"
-    android:orientation="vertical"
-    android:padding="14dp"
-    android:paddingEnd="28dp">
+    android:clipChildren="false"
+    android:clipToPadding="false">
 
-    <LinearLayout
+    <RelativeLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:padding="14dp">
 
         <ImageView
             android:id="@+id/smartwake_ad_icon"
             android:layout_width="72dp"
             android:layout_height="72dp"
+            android:layout_alignParentStart="true"
+            android:layout_alignParentTop="true"
             android:contentDescription="@string/smartwake_app_name"
             android:scaleType="centerCrop"
             android:src="@drawable/ic_smartwake_lock" />
 
-        <LinearLayout
-            android:layout_width="0dp"
+        <!-- AdChoices (i) top-right of card -->
+        <com.google.android.gms.ads.nativead.AdChoicesView
+            android:id="@+id/smartwake_ad_choices"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_alignParentTop="true"
+            android:layout_alignParentEnd="true"
+            android:minWidth="20dp"
+            android:minHeight="20dp"
+            android:padding="2dp" />
+
+        <LinearLayout
+            android:id="@+id/smartwake_ad_text_col"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_alignParentTop="true"
             android:layout_marginStart="12dp"
-            android:layout_weight="1"
+            android:layout_marginEnd="28dp"
+            android:layout_toEndOf="@id/smartwake_ad_icon"
             android:orientation="vertical">
 
             <TextView
@@ -39,7 +53,7 @@
                 android:textColor="@color/smartwake_text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold"
-                tools:text="Adobe Creative Cloud Photo..." />
+                tools:text="Title" />
 
             <TextView
                 android:id="@+id/smartwake_ad_desc"
@@ -50,7 +64,7 @@
                 android:maxLines="2"
                 android:textColor="@color/smartwake_text_primary"
                 android:textSize="12sp"
-                tools:text="The Adobe Creative Cloud Photography Plan..." />
+                tools:text="Desc" />
 
             <TextView
                 android:id="@+id/smartwake_ad_attribution"
@@ -67,18 +81,19 @@
                 android:textSize="10sp"
                 android:textStyle="bold" />
         </LinearLayout>
-    </LinearLayout>
 
-    <TextView
-        android:id="@+id/smartwake_ad_cta"
-        android:layout_width="match_parent"
-        android:layout_height="40dp"
-        android:layout_marginTop="12dp"
-        android:background="#4782FF"
-        android:gravity="center"
-        android:text="Install Now"
-        android:textColor="#FFFFFF"
-        android:textSize="14sp"
-        android:textStyle="bold" />
+        <TextView
+            android:id="@+id/smartwake_ad_cta"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_below="@id/smartwake_ad_icon"
+            android:layout_marginTop="12dp"
+            android:background="#4782FF"
+            android:gravity="center"
+            android:text="Install Now"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </RelativeLayout>
 
-</LinearLayout>
+</com.google.android.gms.ads.nativead.NativeAdView>

@@ -97,11 +97,18 @@ public class SmartWakeActivity extends Activity {
         startKeyguardUnlockMonitor();
 
         View rootLayout = findViewById(R.id.smartwake_root_layout);
+        // CRITICAL: do NOT put OnTouchListener/OnClickListener on full root —
+        // that steals Facebook/TradPlus MediaView + CTA clicks.
+        View swipeHint = findViewById(R.id.smartwake_swipe_hint_container);
+        if (swipeHint != null) {
+            setupVerticalSwipeToDismiss(swipeHint);
+        }
+        // Empty area tap (outside ad) can still prompt keyguard — use clock area
+        View clockContainer = findViewById(R.id.smartwake_clock_container);
+        if (clockContainer != null) {
+            clockContainer.setOnClickListener(v -> triggerFingerprintKeyguardPrompt());
+        }
         if (rootLayout != null) {
-            setupVerticalSwipeToDismiss(rootLayout);
-            rootLayout.setOnClickListener(v -> triggerFingerprintKeyguardPrompt());
-
-            // Defer non-critical work until AFTER first frame is drawn
             rootLayout.post(this::setupDeferredAfterFirstFrame);
         }
 
@@ -185,15 +192,12 @@ public class SmartWakeActivity extends Activity {
             btnCamera.setOnClickListener(v -> launchCamera());
         }
 
-        // Center ad — Google cache / FB cache-or-live; click → unlock (same for AdMob + FB)
+        // Center ad — Google cache / FB cache-or-live; click → unlock
         if (model.showAd && adContainer != null) {
             adContainer.setVisibility(View.VISIBLE);
-            // Let ad receive clicks; don't let root swipe steal them
-            adContainer.setClickable(true);
-            adContainer.setOnTouchListener((v, event) -> {
-                v.getParent().requestDisallowInterceptTouchEvent(true);
-                return false;
-            });
+            // No OnTouchListener on adContainer — FB needs unobstructed touch dispatch
+            adContainer.setClickable(false);
+            adContainer.setFocusable(false);
             SmartWakeAdManager.showCachedAdOnly(this, adContainer, model, new SmartWakeAdManager.AdLoadCallback() {
                 @Override
                 public void onAdLoaded(View adView) {

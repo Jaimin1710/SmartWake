@@ -4,7 +4,6 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
-import android.view.View;
 import android.view.ViewGroup;
 
 import com.sololine.smartwake.R;
@@ -14,7 +13,7 @@ import com.tradplus.ads.base.bean.TPBaseAd;
 import com.tradplus.ads.open.nativead.NativeAdListener;
 import com.tradplus.ads.open.nativead.TPNative;
 
-/** All FB/TradPlus logs use tag {@link #TAG} — filter: adb logcat -s SmartWake_FB */
+/** Filter: adb logcat -s SmartWake_FB */
 public class TradPlusHelper {
 
     public static final String TAG = "SmartWake_FB";
@@ -27,11 +26,9 @@ public class TradPlusHelper {
     }
 
     public static void loadNativeAd(Context context, String placementId, TradPlusCallback callback) {
-        Log.i(TAG, "loadNativeAd called. placement=" + placementId
-                + ", context=" + (context != null ? context.getClass().getSimpleName() : "null"));
-
+        Log.i(TAG, "loadNativeAd placement=" + placementId);
         if (context == null || placementId == null || placementId.trim().isEmpty()) {
-            Log.e(TAG, "ABORT: empty context or placement id");
+            Log.e(TAG, "ABORT empty placement");
             if (callback != null) callback.onFailure("Empty TradPlus placement id");
             return;
         }
@@ -39,13 +36,11 @@ public class TradPlusHelper {
         try {
             Context appContext = context.getApplicationContext();
             TPNative nativeAd = new TPNative(appContext, placementId.trim());
-            Log.i(TAG, "TPNative created OK. calling loadAd()...");
-
             nativeAd.setAdListener(createListener(nativeAd, callback));
             nativeAd.loadAd();
-            Log.i(TAG, "loadAd() invoked for placement=" + placementId.trim());
+            Log.i(TAG, "loadAd() invoked");
         } catch (Throwable t) {
-            Log.e(TAG, "EXCEPTION in loadNativeAd: " + t.getMessage(), t);
+            Log.e(TAG, "loadNativeAd EXCEPTION: " + t.getMessage(), t);
             if (callback != null) {
                 callback.onFailure(t.getMessage() != null ? t.getMessage() : "TradPlus load crash");
             }
@@ -53,46 +48,47 @@ public class TradPlusHelper {
     }
 
     /**
-     * Show FB/TradPlus native. Rebinds click listener so click → unlock like AdMob
-     * (requestDismissKeyguard + finish via SmartWakeAdManager.notifyAdClicked).
+     * Show using official TradPlus ID layout + 3-arg showAd(scene="") like demo.
+     * Click → notifyAdClicked → unlock (same as Google).
      */
     public static boolean showAd(Context context, ViewGroup container, TPNative nativeAd) {
-        Log.i(TAG, "showAd called. container=" + (container != null)
-                + " nativeAd=" + (nativeAd != null)
-                + " isReady=" + safeIsReady(nativeAd));
+        Log.i(TAG, "showAd isReady=" + safeIsReady(nativeAd));
         if (container == null || nativeAd == null) {
-            Log.e(TAG, "showAd ABORT: null container or nativeAd");
+            Log.e(TAG, "showAd ABORT null");
             return false;
         }
         try {
-            // Rebind listener so click always unlocks lockscreen (same as Google Ads)
             nativeAd.setAdListener(createListener(nativeAd, new TradPlusCallback() {
-                @Override
-                public void onSuccess(TPNative tpNative) { }
-
-                @Override
-                public void onFailure(String reason) { }
-
+                @Override public void onSuccess(TPNative tpNative) { }
+                @Override public void onFailure(String reason) { }
                 @Override
                 public void onAdClicked() {
-                    Log.i(TAG, "CLICK → notifyAdClicked (unlock + dismiss)");
+                    Log.i(TAG, "CLICK callback → unlock");
                     MAIN.post(SmartWakeAdManager::notifyAdClicked);
                 }
             }));
 
             container.removeAllViews();
             container.setVisibility(ViewGroup.VISIBLE);
-            nativeAd.showAd(container, R.layout.item_smart_wake_tradplus_native);
+            // Do NOT set OnTouchListener on container — steals FB MediaView/CTA clicks
 
-            // Ensure CTA / assets remain clickable above lockscreen touch handlers
-            container.post(() -> ensureFbClickable(container));
+            // Demo uses 3-arg: showAd(container, layout, sceneId)
+            nativeAd.showAd(container, R.layout.item_smart_wake_tradplus_native, "");
 
-            Log.i(TAG, "showAd SUCCESS layout=item_smart_wake_tradplus_native childCount="
-                    + container.getChildCount());
+            Log.i(TAG, "showAd SUCCESS childCount=" + container.getChildCount());
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "showAd EXCEPTION: " + t.getMessage(), t);
-            return false;
+            // Fallback 2-arg
+            try {
+                container.removeAllViews();
+                nativeAd.showAd(container, R.layout.item_smart_wake_tradplus_native);
+                Log.i(TAG, "showAd 2-arg fallback OK");
+                return true;
+            } catch (Throwable t2) {
+                Log.e(TAG, "showAd fallback failed: " + t2.getMessage(), t2);
+                return false;
+            }
         }
     }
 
@@ -101,14 +97,13 @@ public class TradPlusHelper {
             @Override
             public void onAdLoaded(TPAdInfo tpAdInfo, TPBaseAd tpBaseAd) {
                 String source = tpAdInfo != null ? String.valueOf(tpAdInfo.adSourceName) : "?";
-                Log.i(TAG, "onAdLoaded SUCCESS source=" + source + " isReady=" + safeIsReady(nativeAd));
+                Log.i(TAG, "onAdLoaded source=" + source + " ready=" + safeIsReady(nativeAd));
                 if (callback != null) callback.onSuccess(nativeAd);
             }
 
             @Override
             public void onAdClicked(TPAdInfo tpAdInfo) {
-                Log.i(TAG, "onAdClicked from TradPlus SDK");
-                // Always unlock like Google Ads path
+                Log.i(TAG, "onAdClicked SDK");
                 MAIN.post(SmartWakeAdManager::notifyAdClicked);
                 if (callback != null) callback.onAdClicked();
             }
@@ -128,48 +123,6 @@ public class TradPlusHelper {
         };
     }
 
-    /**
-     * Bring FB ad views above lockscreen gesture layer; do NOT replace SDK click listeners.
-     */
-    private static void ensureFbClickable(ViewGroup container) {
-        try {
-            if (container.getChildCount() == 0) return;
-            View root = container.getChildAt(0);
-            root.setClickable(true);
-            root.setFocusable(true);
-
-            View cta = root.findViewById(R.id.tp_native_cta_btn);
-            if (cta != null) {
-                cta.setClickable(true);
-                cta.setFocusable(true);
-                cta.bringToFront();
-                Log.i(TAG, "CTA made clickable/front");
-            }
-
-            View title = root.findViewById(R.id.tp_native_title);
-            if (title != null) {
-                title.setClickable(true);
-            }
-            View media = root.findViewById(R.id.tp_mopub_native_main_image);
-            if (media != null) {
-                media.setClickable(true);
-            }
-            View icon = root.findViewById(R.id.tp_native_icon_image);
-            if (icon != null) {
-                icon.setClickable(true);
-            }
-
-            // Prevent parent swipe/root from eating FB ad touches
-            container.setOnTouchListener((v, event) -> {
-                // Let children handle; don't steal
-                return false;
-            });
-            Log.i(TAG, "ensureFbClickable done");
-        } catch (Throwable t) {
-            Log.w(TAG, "ensureFbClickable: " + t.getMessage());
-        }
-    }
-
     public static boolean isReady(TPNative nativeAd) {
         return safeIsReady(nativeAd);
     }
@@ -179,7 +132,6 @@ public class TradPlusHelper {
         try {
             return nativeAd.isReady();
         } catch (Throwable t) {
-            Log.w(TAG, "isReady() threw: " + t.getMessage() + " — treating as ready");
             return true;
         }
     }
