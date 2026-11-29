@@ -265,6 +265,20 @@ public class SmartWakeAdManager {
             return false;
         }
 
+        // Activity wake: prefer LIVE load with Activity context so FB clicks open Play Store.
+        // App-context cached ads often bind UI but never fire real clicks / CTR.
+        if (context instanceof android.app.Activity) {
+            if (cachedTradPlusNativeAd != null) {
+                try {
+                    ((com.tradplus.ads.open.nativead.TPNative) cachedTradPlusNativeAd).onDestroy();
+                } catch (Throwable ignored) {
+                }
+                cachedTradPlusNativeAd = null;
+            }
+            Log.i(TradPlusHelper.TAG, "Activity wake → LIVE load (Activity ctx) for real clicks");
+            return liveLoadAndShowTradPlus(context, container, model, callback);
+        }
+
         if (tryShowCachedTradPlus(context, container, callback)) {
             return true;
         }
