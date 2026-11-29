@@ -66,7 +66,7 @@ public class AdMobHelper {
                     .withAdListener(new AdListener() {
                         @Override
                         public void onAdClicked() {
-                            Log.d(TAG, "ADMOB HELPER: onAdClicked fired!");
+                            Log.d(TAG, "ADMOB HELPER: onAdClicked → unlock");
                             SmartWakeAdManager.notifyAdClicked();
                             if (callback != null) callback.onAdClicked();
                         }
@@ -97,23 +97,22 @@ public class AdMobHelper {
 
         try {
             NativeAdView nativeAdView = new NativeAdView(context);
-            nativeAdView.setLayoutParams(new ViewGroup.LayoutParams(
+            nativeAdView.setLayoutParams(new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
             ));
             nativeAdView.setClipChildren(false);
             nativeAdView.setClipToPadding(false);
 
+            int pad = dp(context, 4);
+            // Leave room so (i) is not clipped by card corners
+            nativeAdView.setPadding(0, pad, pad, 0);
+
             int layoutRes = bigNative
                     ? R.layout.item_smart_wake_admob_native
                     : R.layout.item_smart_wake_admob_small;
 
             View adLayout = LayoutInflater.from(context).inflate(layoutRes, nativeAdView, false);
-            // Hide XML AdChoices if present — we attach a direct overlay on NativeAdView (reliable)
-            View xmlChoices = adLayout.findViewById(R.id.smartwake_ad_choices);
-            if (xmlChoices != null) {
-                xmlChoices.setVisibility(View.GONE);
-            }
             nativeAdView.addView(adLayout, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -164,32 +163,49 @@ public class AdMobHelper {
                 }
             }
 
-            // AdChoices (i): attach as DIRECT child of NativeAdView top-right (Google policy)
+            // Explicit AdChoices (i) overlay — top-right, above card (small + big)
             AdChoicesView adChoicesView = new AdChoicesView(context);
-            int sizePx = (int) TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP, 24f, context.getResources().getDisplayMetrics());
-            int marginPx = (int) TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP, 6f, context.getResources().getDisplayMetrics());
-            FrameLayout.LayoutParams choicesLp = new FrameLayout.LayoutParams(sizePx, sizePx);
+            FrameLayout.LayoutParams choicesLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+            );
             choicesLp.gravity = Gravity.TOP | Gravity.END;
-            choicesLp.setMargins(marginPx, marginPx, marginPx, marginPx);
+            int m = dp(context, 2);
+            choicesLp.setMargins(m, m, m, m);
+            adChoicesView.setMinimumWidth(dp(context, 20));
+            adChoicesView.setMinimumHeight(dp(context, 20));
             adChoicesView.setLayoutParams(choicesLp);
             adChoicesView.setVisibility(View.VISIBLE);
-            adChoicesView.setElevation(8f);
+            adChoicesView.setElevation(24f);
+            adChoicesView.setClickable(true);
             nativeAdView.addView(adChoicesView);
             nativeAdView.setAdChoicesView(adChoicesView);
 
-            // Must be last — SDK injects the (i) icon into AdChoicesView
             nativeAdView.setNativeAd(nativeAd);
 
+            // Keep (i) on top after SDK injects icon drawable
             adChoicesView.bringToFront();
             adChoicesView.setVisibility(View.VISIBLE);
-            Log.d(TAG, "ADMOB HELPER: NativeAdView bound. bigNative=" + bigNative
-                    + ", AdChoices childCount=" + adChoicesView.getChildCount());
+            nativeAdView.post(() -> {
+                adChoicesView.bringToFront();
+                adChoicesView.setVisibility(View.VISIBLE);
+                adChoicesView.requestLayout();
+                Log.d(TAG, "ADMOB HELPER: AdChoices (i) placed. bigNative=" + bigNative
+                        + " w=" + adChoicesView.getWidth()
+                        + " h=" + adChoicesView.getHeight()
+                        + " children=" + adChoicesView.getChildCount());
+            });
+
+            Log.d(TAG, "ADMOB HELPER: NativeAdView bound. bigNative=" + bigNative);
             return nativeAdView;
         } catch (Throwable t) {
             Log.e(TAG, "ADMOB HELPER ERROR rendering view: " + t.getMessage(), t);
             return null;
         }
+    }
+
+    private static int dp(Context context, int dp) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, dp, context.getResources().getDisplayMetrics()));
     }
 }

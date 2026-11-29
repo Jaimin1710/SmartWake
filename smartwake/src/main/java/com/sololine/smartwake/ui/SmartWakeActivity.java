@@ -185,9 +185,15 @@ public class SmartWakeActivity extends Activity {
             btnCamera.setOnClickListener(v -> launchCamera());
         }
 
-        // Center ad: cache-hit only — never live-load on wake
+        // Center ad — Google cache / FB cache-or-live; click → unlock (same for AdMob + FB)
         if (model.showAd && adContainer != null) {
             adContainer.setVisibility(View.VISIBLE);
+            // Let ad receive clicks; don't let root swipe steal them
+            adContainer.setClickable(true);
+            adContainer.setOnTouchListener((v, event) -> {
+                v.getParent().requestDisallowInterceptTouchEvent(true);
+                return false;
+            });
             SmartWakeAdManager.showCachedAdOnly(this, adContainer, model, new SmartWakeAdManager.AdLoadCallback() {
                 @Override
                 public void onAdLoaded(View adView) {
@@ -201,6 +207,7 @@ public class SmartWakeActivity extends Activity {
 
                 @Override
                 public void onAdClicked() {
+                    Log.d(TAG, "AD CLICK → unlock phone (AdMob/FB same path)");
                     SmartWakeAnalytics.logEvent(SmartWakeActivity.this, SmartWakeAnalytics.EVENT_AD_CLICK, null);
                     onLockScreenDismissed();
                 }

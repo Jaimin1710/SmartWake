@@ -45,9 +45,19 @@ public class SmartWakeAdManager {
     }
 
     public static void notifyAdClicked() {
-        if (activeAdCallback != null) {
-            Log.d(TAG, "AD MANAGER: notifyAdClicked triggered! Notifying active listener.");
-            activeAdCallback.onAdClicked();
+        Runnable unlock = () -> {
+            if (activeAdCallback != null) {
+                Log.i(TradPlusHelper.TAG, "notifyAdClicked → unlock lockscreen (type=" + activeAdType + ")");
+                Log.d(TAG, "AD MANAGER: notifyAdClicked → onAdClicked/unlock");
+                activeAdCallback.onAdClicked();
+            } else {
+                Log.w(TradPlusHelper.TAG, "notifyAdClicked but activeAdCallback=null");
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            unlock.run();
+        } else {
+            MAIN.post(unlock);
         }
     }
 
