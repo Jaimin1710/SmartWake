@@ -5,12 +5,10 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.hardware.camera2.CameraManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -37,13 +35,17 @@ import com.sololine.smartwake.SmartWakeConfig;
 import com.sololine.smartwake.SmartWakeListener;
 import com.sololine.smartwake.ads.SmartWakeAdManager;
 import com.sololine.smartwake.analytics.SmartWakeAnalytics;
-import com.sololine.smartwake.content.WeatherManager;
 import com.sololine.smartwake.model.SmartWakeRemoteModel;
 import com.sololine.smartwake.net.SmartWakeApiClient;
 
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Wake path goal: first frame = lock UI + preloaded center ad with zero network delay.
+ * API / weather network / wallpaper deferred until after first frame (or skipped on wake).
+ * Next ad is preloaded on unlock/dismiss, not during the wake paint path.
+ */
 public class SmartWakeActivity extends Activity {
 
     private static final String TAG = "SmartWake";
@@ -51,56 +53,45 @@ public class SmartWakeActivity extends Activity {
     private ObjectAnimator bounceAnimator;
     private BroadcastReceiver unlockReceiver;
     private boolean isTorchOn = false;
-    private Handler keyguardHandler = new Handler(Looper.getMainLooper());
+    private final Handler keyguardHandler = new Handler(Looper.getMainLooper());
     private Runnable keyguardCheckRunnable;
+    private boolean preloadScheduled = false;
+    private SmartWakeRemoteModel wakeModel;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // setShowWhenLocked before setContentView; window flags right after super.onCreate
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
+        super.onCreate(savedInstanceState);
+        applyWindowLockFlags();
+        overridePendingTransition(0, 0);
+
         if (com.sololine.smartwake.util.SmartWakeGuard.shouldSkipSmartWake(this)) {
             Log.d(TAG, "ACTIVITY: Active call, VoIP call, or Alarm detected. Closing immediately.");
             finish();
             return;
         }
 
-        setupLockScreenFlags();
-        hideSystemNavigationBar();
-        super.onCreate(savedInstanceState);
-
         SmartWakeConfig.incrementScreenOnCount(this);
-
         setContentView(R.layout.activity_smart_wake);
+        hideSystemNavigationBar();
 
-        String apiUrl = SmartWakeConfig.getApiUrl(this);
+        // Instant path: cached JSON only — no API / weather network / wallpaper before first frame
         String jsonConfig = SmartWakeConfig.getLastConfigJson(this);
-
-        Log.d(TAG, "ACTIVITY onCreate. ApiUrl: " + apiUrl + ", jsonConfig length: " + (jsonConfig != null ? jsonConfig.length() : 0));
-
-        // Render immediately using last saved config
-        SmartWakeRemoteModel cachedModel;
         if (jsonConfig != null && !jsonConfig.trim().isEmpty()) {
-            cachedModel = SmartWakeApiClient.parseConfigJson(jsonConfig);
+            wakeModel = SmartWakeApiClient.parseConfigJson(jsonConfig);
         } else {
-            cachedModel = new SmartWakeRemoteModel();
+            wakeModel = new SmartWakeRemoteModel();
         }
-        setupServerUI(cachedModel);
 
-        // Fetch fresh config from server ONLY IF the interval (in minutes) has elapsed
-        if (apiUrl != null && !apiUrl.trim().isEmpty()) {
-            int intervalMinutes = cachedModel.workerTimeHours;
-            if (SmartWakeConfig.shouldFetchApi(this, intervalMinutes)) {
-                Log.d(TAG, "ACTIVITY: Config interval elapsed (" + intervalMinutes + " minutes). Fetching fresh API config...");
-                new Thread(() -> {
-                    SmartWakeRemoteModel freshModel = SmartWakeApiClient.fetchConfigSync(this, apiUrl);
-                    runOnUiThread(() -> {
-                        if (freshModel != null && freshModel.showLockscreen) {
-                            setupServerUI(freshModel);
-                        }
-                    });
-                }).start();
-            } else {
-                Log.d(TAG, "ACTIVITY: Skipping API call on screen-on. Config interval (" + intervalMinutes + " minutes) has not elapsed yet.");
-            }
-        }
+        Log.d(TAG, "ACTIVITY onCreate INSTANT. displayMode=" + wakeModel.displayMode
+                + ", showAd=" + wakeModel.showAd
+                + ", hasCachedNetworkAd=" + SmartWakeAdManager.hasCachedNetworkAd());
+
+        setupInstantWakeUI(wakeModel);
 
         registerUnlockReceiver();
         startKeyguardUnlockMonitor();
@@ -109,6 +100,9 @@ public class SmartWakeActivity extends Activity {
         if (rootLayout != null) {
             setupVerticalSwipeToDismiss(rootLayout);
             rootLayout.setOnClickListener(v -> triggerFingerprintKeyguardPrompt());
+
+            // Defer non-critical work until AFTER first frame is drawn
+            rootLayout.post(this::setupDeferredAfterFirstFrame);
         }
 
         SmartWakeAnalytics.logEvent(this, SmartWakeAnalytics.EVENT_SHOW, null);
@@ -116,6 +110,148 @@ public class SmartWakeActivity extends Activity {
         SmartWakeListener listener = SmartWake.getListener();
         if (listener != null) {
             listener.onScreenOn();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // singleInstance reuse: treat as a fresh power-on → new cached ad
+        if (com.sololine.smartwake.util.SmartWakeGuard.shouldSkipSmartWake(this)) {
+            finish();
+            return;
+        }
+        preloadScheduled = false;
+        SmartWakeConfig.incrementScreenOnCount(this);
+        String jsonConfig = SmartWakeConfig.getLastConfigJson(this);
+        if (jsonConfig != null && !jsonConfig.trim().isEmpty()) {
+            wakeModel = SmartWakeApiClient.parseConfigJson(jsonConfig);
+        } else {
+            wakeModel = new SmartWakeRemoteModel();
+        }
+        setupInstantWakeUI(wakeModel);
+        View root = findViewById(R.id.smartwake_root_layout);
+        if (root != null) {
+            root.post(this::setupDeferredAfterFirstFrame);
+        }
+        SmartWakeListener listener = SmartWake.getListener();
+        if (listener != null) {
+            listener.onScreenOn();
+        }
+    }
+
+    /**
+     * First-frame UI only: clock, swipe hint, shortcuts, cached center ad.
+     * No API fetch, no weather network, no wallpaper ViewPager.
+     */
+    private void setupInstantWakeUI(SmartWakeRemoteModel model) {
+        if (model == null) return;
+
+        View clockContainer = findViewById(R.id.smartwake_clock_container);
+        TextView tvWeather = findViewById(R.id.smartwake_tv_weather);
+        ViewGroup adContainer = findViewById(R.id.smartwake_ad_container);
+        ImageView btnFlashlight = findViewById(R.id.smartwake_btn_flashlight);
+        ImageView btnCamera = findViewById(R.id.smartwake_btn_camera);
+        View swipeHintContainer = findViewById(R.id.smartwake_swipe_hint_container);
+        View swipeIcon = findViewById(R.id.smartwake_swipe_icon);
+        ViewPager2 viewPager = findViewById(R.id.smartwake_wallpaper_viewpager);
+
+        SmartWakeAnalytics.logShow(this, model.displayMode);
+
+        if (clockContainer != null) {
+            clockContainer.setVisibility(SmartWakeConfig.isShowClock(this) ? View.VISIBLE : View.GONE);
+        }
+        if (swipeHintContainer != null) swipeHintContainer.setVisibility(View.VISIBLE);
+
+        // Keep wallpaper gone until deferred setup (if FULL_SCREEN)
+        if (viewPager != null) viewPager.setVisibility(View.GONE);
+
+        // Cached weather string only (no network on wake)
+        if (tvWeather != null) {
+            if (model.showWeather && model.weatherTemp != null && !model.weatherTemp.isEmpty()) {
+                tvWeather.setVisibility(View.VISIBLE);
+                String city = model.weatherCity != null ? model.weatherCity : "";
+                tvWeather.setText(" • " + city + " " + model.weatherTemp);
+            } else {
+                tvWeather.setVisibility(View.GONE);
+            }
+        }
+
+        if (btnFlashlight != null) {
+            btnFlashlight.setOnClickListener(v -> toggleFlashlight(btnFlashlight));
+        }
+        if (btnCamera != null) {
+            btnCamera.setOnClickListener(v -> launchCamera());
+        }
+
+        // Center ad: cache-hit only — never live-load on wake
+        if (model.showAd && adContainer != null) {
+            adContainer.setVisibility(View.VISIBLE);
+            SmartWakeAdManager.showCachedAdOnly(this, adContainer, model, new SmartWakeAdManager.AdLoadCallback() {
+                @Override
+                public void onAdLoaded(View adView) {
+                    if (adContainer != null) adContainer.setVisibility(View.VISIBLE);
+                }
+
+                @Override
+                public void onAdFailedAll() {
+                    if (adContainer != null) adContainer.setVisibility(View.GONE);
+                }
+
+                @Override
+                public void onAdClicked() {
+                    SmartWakeAnalytics.logEvent(SmartWakeActivity.this, SmartWakeAnalytics.EVENT_AD_CLICK, null);
+                    onLockScreenDismissed();
+                }
+            });
+        } else if (adContainer != null) {
+            adContainer.setVisibility(View.GONE);
+        }
+
+        if (swipeIcon != null) {
+            bounceAnimator = ObjectAnimator.ofFloat(swipeIcon, "translationY", 0f, -14f, 0f);
+            bounceAnimator.setDuration(1200);
+            bounceAnimator.setRepeatCount(ValueAnimator.INFINITE);
+            bounceAnimator.start();
+        }
+    }
+
+    /**
+     * After first paint: optional wallpaper for FULL_SCREEN only.
+     * No API fetch here — WorkManager / Builder handle config sync.
+     * No weather network — avoid wake-path delay.
+     */
+    private void setupDeferredAfterFirstFrame() {
+        if (isFinishing() || wakeModel == null) return;
+
+        boolean isFullScreen = "FULL_SCREEN".equalsIgnoreCase(wakeModel.displayMode);
+        if (!isFullScreen) return;
+
+        ViewPager2 viewPager = findViewById(R.id.smartwake_wallpaper_viewpager);
+        if (viewPager == null) return;
+
+        viewPager.setVisibility(View.VISIBLE);
+        List<String> urls = wakeModel.wallpapers;
+        if (urls == null || urls.isEmpty()) {
+            urls = new ArrayList<>();
+            urls.add("https://images.unsplash.com/photo-1506744038136-46273834b3fb");
+            urls.add("https://images.unsplash.com/photo-1511884642898-4c92249e20b6");
+        }
+
+        com.sololine.smartwake.content.WallpaperCacheManager.preloadWallpapersAsync(this, urls);
+        WallpaperPagerAdapter adapter = new WallpaperPagerAdapter(this, urls);
+        viewPager.setAdapter(adapter);
+
+        if (!urls.isEmpty()) {
+            int count = SmartWakeConfig.getScreenOnCount(this);
+            int wallpaperOffset = count % urls.size();
+            int startPos = (Integer.MAX_VALUE / 2) - ((Integer.MAX_VALUE / 2) % urls.size()) + wallpaperOffset;
+            viewPager.setCurrentItem(startPos, false);
+        }
+
+        if (viewPager.getChildCount() > 0) {
+            setupVerticalSwipeToDismiss(viewPager.getChildAt(0));
         }
     }
 
@@ -176,7 +312,7 @@ public class SmartWakeActivity extends Activity {
                     }
                 } catch (Exception ignored) {
                 }
-                keyguardHandler.postDelayed(this, 300); // Check every 300ms for instant face/fingerprint unlock
+                keyguardHandler.postDelayed(this, 300);
             }
         };
         keyguardHandler.postDelayed(keyguardCheckRunnable, 300);
@@ -236,129 +372,13 @@ public class SmartWakeActivity extends Activity {
         }
     }
 
-    private void setupLockScreenFlags() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true);
-            setTurnScreenOn(true);
-        } else {
+    private void applyWindowLockFlags() {
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
             getWindow().addFlags(
-                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
-                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON |
-                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                            | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             );
-        }
-    }
-
-    private void setupServerUI(SmartWakeRemoteModel model) {
-        if (model == null) return;
-
-        ViewPager2 viewPager = findViewById(R.id.smartwake_wallpaper_viewpager);
-        View clockContainer = findViewById(R.id.smartwake_clock_container);
-        TextView tvWeather = findViewById(R.id.smartwake_tv_weather);
-        ViewGroup adContainer = findViewById(R.id.smartwake_ad_container);
-        ImageView btnFlashlight = findViewById(R.id.smartwake_btn_flashlight);
-        ImageView btnCamera = findViewById(R.id.smartwake_btn_camera);
-        View swipeHintContainer = findViewById(R.id.smartwake_swipe_hint_container);
-        View swipeIcon = findViewById(R.id.smartwake_swipe_icon);
-
-        boolean isFullScreen = "FULL_SCREEN".equalsIgnoreCase(model.displayMode);
-        Log.d(TAG, "setupServerUI displayMode: " + model.displayMode + ", isFullScreen: " + isFullScreen);
-
-        // Log Firebase Analytics event with mode suffix (smartwake_show_fullscreen / smartwake_show_centerdialog)
-        SmartWakeAnalytics.logShow(this, model.displayMode);
-
-        // 1. Clock Container & Bottom Swipe Hint ALWAYS VISIBLE
-        if (clockContainer != null) clockContainer.setVisibility(View.VISIBLE);
-        if (swipeHintContainer != null) swipeHintContainer.setVisibility(View.VISIBLE);
-
-        // 2. Display Mode Rules
-        if (isFullScreen) {
-            if (viewPager != null) {
-                viewPager.setVisibility(View.VISIBLE);
-                List<String> urls = model.wallpapers;
-                if (urls == null || urls.isEmpty()) {
-                    urls = new ArrayList<>();
-                    urls.add("https://images.unsplash.com/photo-1506744038136-46273834b3fb");
-                    urls.add("https://images.unsplash.com/photo-1511884642898-4c92249e20b6");
-                }
-
-                // Preload wallpapers in background to guarantee no blank/empty screens
-                com.sololine.smartwake.content.WallpaperCacheManager.preloadWallpapersAsync(this, urls);
-
-                WallpaperPagerAdapter adapter = new WallpaperPagerAdapter(this, urls);
-                viewPager.setAdapter(adapter);
-
-                // Calculate fresh starting wallpaper based on screenOnCount so EVERY power-on gets a NEW wallpaper
-                if (!urls.isEmpty()) {
-                    int count = SmartWakeConfig.getScreenOnCount(this);
-                    int wallpaperOffset = count % urls.size();
-                    int startPos = (Integer.MAX_VALUE / 2) - ((Integer.MAX_VALUE / 2) % urls.size()) + wallpaperOffset;
-                    viewPager.setCurrentItem(startPos, false);
-                }
-
-                // Attach vertical swipe-up gesture listener to ViewPager's inner RecyclerView
-                if (viewPager.getChildCount() > 0) {
-                    setupVerticalSwipeToDismiss(viewPager.getChildAt(0));
-                }
-            }
-        } else if (viewPager != null) {
-            viewPager.setVisibility(View.GONE);
-        }
-
-        // 3. Flashlight & Camera Shortcuts
-        if (btnFlashlight != null) {
-            btnFlashlight.setOnClickListener(v -> toggleFlashlight(btnFlashlight));
-        }
-
-        if (btnCamera != null) {
-            btnCamera.setOnClickListener(v -> launchCamera());
-        }
-
-        // 4. Weather
-        if (model.showWeather && tvWeather != null) {
-            if (model.weatherTemp != null && !model.weatherTemp.isEmpty()) {
-                tvWeather.setVisibility(View.VISIBLE);
-                tvWeather.setText(" • " + model.weatherCity + " " + model.weatherTemp);
-            } else {
-                WeatherManager.fetchWeatherAsync((temp, condition) -> runOnUiThread(() -> {
-                    if (tvWeather != null) {
-                        tvWeather.setVisibility(View.VISIBLE);
-                        tvWeather.setText(" • " + temp + " (" + condition + ")");
-                    }
-                }));
-            }
-        } else if (tvWeather != null) {
-            tvWeather.setVisibility(View.GONE);
-        }
-
-        // 5. Native Ad Engine (AdMob, Facebook/TradPlus, Custom Native List)
-        if (model.showAd && adContainer != null) {
-            adContainer.setVisibility(View.VISIBLE);
-            SmartWakeAdManager.loadAndDisplayAd(this, adContainer, model, new SmartWakeAdManager.AdLoadCallback() {
-                @Override
-                public void onAdLoaded(View adView) {
-                    if (adContainer != null) adContainer.setVisibility(View.VISIBLE);
-                }
-
-                @Override
-                public void onAdFailedAll() {
-                    if (adContainer != null) adContainer.setVisibility(View.GONE);
-                }
-
-                @Override
-                public void onAdClicked() {
-                    SmartWakeAnalytics.logEvent(SmartWakeActivity.this, SmartWakeAnalytics.EVENT_AD_CLICK, null);
-                    onLockScreenDismissed();
-                }
-            });
-        }
-
-        // 9. Swipe Hint Animation
-        if (swipeIcon != null) {
-            bounceAnimator = ObjectAnimator.ofFloat(swipeIcon, "translationY", 0f, -14f, 0f);
-            bounceAnimator.setDuration(1200);
-            bounceAnimator.setRepeatCount(ValueAnimator.INFINITE);
-            bounceAnimator.start();
         }
     }
 
@@ -389,18 +409,14 @@ public class SmartWakeActivity extends Activity {
 
         boolean launched = false;
 
-        // Try 1: Samsung Official Secure LockScreen Camera Action (Samsung Galaxy S23 Ultra / One UI)
         try {
             Intent samsungSecure = new Intent("com.sec.android.app.camera.action.STILL_IMAGE_CAMERA_SECURE");
             samsungSecure.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             startActivity(samsungSecure);
             launched = true;
-            Log.d(TAG, "Launched Samsung action STILL_IMAGE_CAMERA_SECURE.");
-        } catch (Exception e1) {
-            Log.w(TAG, "Samsung action secure camera failed: " + e1.getMessage());
+        } catch (Exception ignored) {
         }
 
-        // Try 2: Android Standard Secure LockScreen Camera Intent with Samsung Package
         if (!launched) {
             try {
                 Intent secureIntent = new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE);
@@ -408,47 +424,36 @@ public class SmartWakeActivity extends Activity {
                 secureIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 startActivity(secureIntent);
                 launched = true;
-                Log.d(TAG, "Launched Secure Camera Intent with Samsung package.");
-            } catch (Exception e2) {
-                Log.w(TAG, "Secure Camera Intent with Samsung package failed: " + e2.getMessage());
+            } catch (Exception ignored) {
             }
         }
 
-        // Try 3: General Android Secure LockScreen Camera Intent (All OEMs)
         if (!launched) {
             try {
                 Intent secureIntent = new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE);
                 secureIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 startActivity(secureIntent);
                 launched = true;
-                Log.d(TAG, "Launched standard Android secure camera intent.");
-            } catch (Exception e3) {
-                Log.w(TAG, "Standard secure camera intent failed: " + e3.getMessage());
+            } catch (Exception ignored) {
             }
         }
 
-        // Try 4: Standard Still Image Camera Intent
         if (!launched) {
             try {
                 Intent standardIntent = new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
                 standardIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 startActivity(standardIntent);
-                launched = true;
-                Log.d(TAG, "Launched standard camera intent.");
-            } catch (Exception e4) {
-                Log.w(TAG, "Standard camera intent failed: " + e4.getMessage());
+            } catch (Exception ignored) {
             }
         }
 
-        // Finish SmartWakeActivity WITHOUT requesting keyguard unlock so device stays securely locked
+        schedulePreloadNextAd();
         if (keyguardHandler != null && keyguardCheckRunnable != null) {
             keyguardHandler.removeCallbacks(keyguardCheckRunnable);
         }
         finish();
         overridePendingTransition(0, android.R.anim.fade_out);
     }
-
-
 
     private void registerUnlockReceiver() {
         unlockReceiver = new BroadcastReceiver() {
@@ -478,10 +483,35 @@ public class SmartWakeActivity extends Activity {
         }
     }
 
+    /** Unlock / dismiss → background preload next ad for the following power-on. */
+    private void schedulePreloadNextAd() {
+        if (preloadScheduled) return;
+        preloadScheduled = true;
+        try {
+            SmartWakeRemoteModel model = wakeModel;
+            if (model == null) {
+                String cachedJson = SmartWakeConfig.getLastConfigJson(this);
+                if (cachedJson != null && !cachedJson.trim().isEmpty()) {
+                    model = SmartWakeApiClient.parseConfigJson(cachedJson);
+                }
+            }
+            if (model != null) {
+                Log.d(TAG, "ACTIVITY: Unlock/dismiss — preloading next ad in background.");
+                SmartWakeAdManager.preloadAds(getApplicationContext(), model);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "ACTIVITY: preload on unlock failed: " + e.getMessage());
+        }
+    }
+
     private void onLockScreenDismissed() {
         if (keyguardHandler != null && keyguardCheckRunnable != null) {
             keyguardHandler.removeCallbacks(keyguardCheckRunnable);
         }
+
+        // Consume done on show; reload next ad now (not during wake paint)
+        schedulePreloadNextAd();
+
         triggerHapticFeedback();
         SmartWakeAnalytics.logEvent(this, SmartWakeAnalytics.EVENT_DISMISS, null);
 
@@ -533,17 +563,8 @@ public class SmartWakeActivity extends Activity {
             bounceAnimator.cancel();
         }
         unregisterUnlockReceiver();
-
-        // Immediately trigger background preloading for the next screen-on event!
-        try {
-            String cachedJson = SmartWakeConfig.getLastConfigJson(this);
-            if (cachedJson != null && !cachedJson.trim().isEmpty()) {
-                SmartWakeRemoteModel model = SmartWakeApiClient.parseConfigJson(cachedJson);
-                SmartWakeAdManager.preloadAds(this, model);
-            }
-        } catch (Exception ignored) {
-        }
-
+        // Safety net if dismiss path was skipped
+        schedulePreloadNextAd();
         super.onDestroy();
     }
 }

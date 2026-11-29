@@ -3,7 +3,6 @@ package com.sololine.smartwake.service;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -19,10 +18,15 @@ import com.sololine.smartwake.SmartWake;
 import com.sololine.smartwake.SmartWakeListener;
 import com.sololine.smartwake.receiver.SmartWakeReceiver;
 
+/**
+ * Silent MIN foreground service — required for SCREEN_ON/OFF receiver survival.
+ * No full-screen intent. Channel IMPORTANCE_MIN + empty content so shade impact is minimal.
+ */
 public class SmartWakeService extends Service {
 
     private static final String TAG = "SmartWake";
-    private static final String CHANNEL_ID = "smartwake_silent_service_channel";
+    /** New channel id so IMPORTANCE_MIN is applied (Android locks channel importance after create). */
+    private static final String CHANNEL_ID = "smartwake_fgs_min_v2";
     private static final int NOTIFICATION_ID = 9901;
 
     private SmartWakeReceiver screenReceiver;
@@ -32,7 +36,6 @@ public class SmartWakeService extends Service {
     public void onCreate() {
         super.onCreate();
         Log.d(TAG, "SERVICE onCreate executed.");
-
         registerScreenReceiver();
     }
 
@@ -45,13 +48,14 @@ public class SmartWakeService extends Service {
                 createSilentNotificationChannel();
                 Notification notification = createSilentNotification();
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startForeground(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                    startForeground(NOTIFICATION_ID, notification,
+                            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
                 } else {
                     startForeground(NOTIFICATION_ID, notification);
                 }
-                Log.d(TAG, "SERVICE startForeground silent notification active.");
+                Log.d(TAG, "SERVICE startForeground silent MIN notification active.");
             } catch (Exception e) {
-                Log.w(TAG, "SERVICE startForeground notification skipped: " + e.getMessage());
+                Log.w(TAG, "SERVICE startForeground failed: " + e.getMessage());
             }
         }
 
@@ -67,44 +71,52 @@ public class SmartWakeService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
-                    "System Engine",
+                    " ",
                     NotificationManager.IMPORTANCE_MIN
             );
+            channel.setDescription("");
             channel.setSound(null, null);
             channel.enableVibration(false);
+            channel.enableLights(false);
             channel.setShowBadge(false);
             channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                channel.setAllowBubbles(false);
+            }
 
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
+                // Drop legacy louder channel if present
+                try {
+                    manager.deleteNotificationChannel("smartwake_silent_service_channel");
+                } catch (Exception ignored) {
+                }
                 manager.createNotificationChannel(channel);
             }
         }
     }
 
     private Notification createSilentNotification() {
-        Intent launchIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
-        PendingIntent pendingIntent = null;
-        if (launchIntent != null) {
-            int pFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                pFlags |= PendingIntent.FLAG_IMMUTABLE;
-            }
-            pendingIntent = PendingIntent.getActivity(this, 0, launchIntent, pFlags);
-        }
-
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("System Engine")
-                .setContentText("Running")
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("")
+                .setContentText("")
                 .setSmallIcon(R.drawable.ic_smartwake_lock)
-                .setContentIntent(pendingIntent)
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setShowWhen(false)
+                .setLocalOnly(true)
+                .setSilent(true)
                 .setSound(null)
-                .setVibrate(new long[]{0L})
-                .setNotificationSilent()
-                .build();
+                .setVibrate(null)
+                .setDefaults(0);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED);
+        }
+
+        return builder.build();
     }
 
     private void registerScreenReceiver() {

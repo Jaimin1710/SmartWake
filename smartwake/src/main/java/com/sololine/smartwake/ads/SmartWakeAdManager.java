@@ -15,9 +15,13 @@ import com.sololine.smartwake.SmartWakeConfig;
 import com.sololine.smartwake.analytics.SmartWakeAnalytics;
 import com.sololine.smartwake.model.SmartWakeRemoteModel;
 
-import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Wake path = cache-hit ONLY (0 network delay).
+ * Cache miss on wake = hide ad + background preload for next power-on.
+ * Live network load is never started from the lockscreen frame path.
+ */
 public class SmartWakeAdManager {
 
     private static final String TAG = "SmartWake";
@@ -62,18 +66,24 @@ public class SmartWakeAdManager {
         }
     }
 
+    public static boolean hasCachedNetworkAd() {
+        return (cachedAdMobNativeAd != null) || (cachedTradPlusNativeAd != null);
+    }
+
     /**
-     * Preloads ads in background memory so they are instantly ready for the next screen-on event.
+     * Preloads ads in background so the next SCREEN_ON can show instantly.
+     * Call from SCREEN_OFF, unlock/dismiss, or init — never block the wake UI thread on network.
      */
     public static void preloadAds(Context context, SmartWakeRemoteModel model) {
         if (context == null || model == null || !model.showAd) return;
 
-        // 1. Preload AdMob Native Ad if not already cached and not currently loading
+        Context appContext = context.getApplicationContext();
+
         if (model.admobNative != null && !model.admobNative.trim().isEmpty() && isAdMobAvailable()) {
             if (cachedAdMobNativeAd == null && !isAdMobLoading) {
                 isAdMobLoading = true;
                 Log.d(TAG, "AD MANAGER: Preloading fresh AdMob Native Ad in background...");
-                AdMobHelper.loadNativeAd(context, model.admobNative, new AdMobHelper.AdMobCallback() {
+                AdMobHelper.loadNativeAd(appContext, model.admobNative, new AdMobHelper.AdMobCallback() {
                     @Override
                     public void onSuccess(com.google.android.gms.ads.nativead.NativeAd nativeAd) {
                         if (cachedAdMobNativeAd instanceof com.google.android.gms.ads.nativead.NativeAd) {
@@ -84,7 +94,7 @@ public class SmartWakeAdManager {
                         }
                         cachedAdMobNativeAd = nativeAd;
                         isAdMobLoading = false;
-                        Log.d(TAG, "AD MANAGER: Preloaded fresh AdMob Native Ad successfully into memory cache!");
+                        Log.d(TAG, "AD MANAGER: Preloaded fresh AdMob Native Ad into memory cache!");
                     }
 
                     @Override
@@ -95,19 +105,18 @@ public class SmartWakeAdManager {
 
                     @Override
                     public void onAdClicked() {
-                        SmartWakeAnalytics.logAdClick(context, "admob");
+                        SmartWakeAnalytics.logAdClick(appContext, "admob");
                         notifyAdClicked();
                     }
                 });
             }
         }
 
-        // 2. Preload TradPlus / Facebook Native Ad if not already cached and not currently loading
         if (model.fbNative != null && !model.fbNative.trim().isEmpty() && isTradPlusAvailable()) {
             if (cachedTradPlusNativeAd == null && !isTradPlusLoading) {
                 isTradPlusLoading = true;
                 Log.d(TAG, "AD MANAGER: Preloading fresh TradPlus/Facebook Native Ad in background...");
-                TradPlusHelper.loadNativeAd(context, model.fbNative, new TradPlusHelper.TradPlusCallback() {
+                TradPlusHelper.loadNativeAd(appContext, model.fbNative, new TradPlusHelper.TradPlusCallback() {
                     @Override
                     public void onSuccess(com.tradplus.ads.open.nativead.TPNative tpNative) {
                         cachedTradPlusNativeAd = tpNative;
@@ -123,7 +132,7 @@ public class SmartWakeAdManager {
 
                     @Override
                     public void onAdClicked() {
-                        SmartWakeAnalytics.logAdClick(context, "facebook");
+                        SmartWakeAnalytics.logAdClick(appContext, "facebook");
                         notifyAdClicked();
                     }
                 });
@@ -131,7 +140,11 @@ public class SmartWakeAdManager {
         }
     }
 
-    public static void loadAndDisplayAd(Context context, ViewGroup container, SmartWakeRemoteModel model, AdLoadCallback callback) {
+    /**
+     * Instant wake path: show ONLY a preloaded / local-sync ad. Never starts a live network load.
+     * Consumes network ad cache so the next wake gets a fresh preloaded unit after unlock preload.
+     */
+    public static void showCachedAdOnly(Context context, ViewGroup container, SmartWakeRemoteModel model, AdLoadCallback callback) {
         if (container == null || model == null || !model.showAd) {
             if (callback != null) callback.onAdFailedAll();
             return;
@@ -141,177 +154,122 @@ public class SmartWakeAdManager {
 
         List<Integer> priorityList = model.adsPriority;
         if (priorityList == null || priorityList.isEmpty()) {
+            // No priority config: still try any cached network ad, then custom
+            if (tryShowCachedAdMob(context, container, callback)) return;
+            if (tryShowCachedTradPlus(context, container, callback)) return;
+            if (tryShowCustomInstant(context, container, model, callback)) return;
+            Log.d(TAG, "AD MANAGER: Cache miss (no priority). Hiding ad; preload deferred to unlock/SCREEN_OFF.");
             if (callback != null) callback.onAdFailedAll();
             return;
         }
 
         int screenOnCount = SmartWakeConfig.getScreenOnCount(context);
         int primaryType = priorityList.get(screenOnCount % priorityList.size());
+        Log.d(TAG, "AD MANAGER: Wake cache-only. Primary type: " + primaryType);
 
-        Log.d(TAG, "AD MANAGER: LockScreen triggered. Primary ad type expected: " + primaryType);
-
-        // --- CHECK MEMORY CACHE FIRST FOR INSTANT DISPLAY ---
-
-        // Check AdMob preloaded cache
-        if (primaryType == 1 && cachedAdMobNativeAd instanceof com.google.android.gms.ads.nativead.NativeAd && isAdMobAvailable()) {
-            Log.d(TAG, "AD MANAGER: Displaying preloaded AdMob Native Ad instantly from memory cache!");
-            com.google.android.gms.ads.nativead.NativeAd nativeAd = (com.google.android.gms.ads.nativead.NativeAd) cachedAdMobNativeAd;
-            cachedAdMobNativeAd = null; // Consume cache immediately so next screen-on gets a new fresh ad
-
-            View renderedView = AdMobHelper.renderNativeAdView(context, container, nativeAd);
-            if (renderedView != null) {
-                activeAdType = "admob";
-                container.removeAllViews();
-                container.addView(renderedView);
-                SmartWakeAnalytics.logAdShow(context, "admob");
-                if (callback != null) callback.onAdLoaded(renderedView);
-
-                // Immediately trigger background preloading for the NEXT screen-on event!
-                preloadAds(context, model);
-                return;
-            }
-        }
-
-        // Check TradPlus / Facebook preloaded cache
-        if (primaryType == 2 && cachedTradPlusNativeAd instanceof com.tradplus.ads.open.nativead.TPNative && isTradPlusAvailable()) {
-            Log.d(TAG, "AD MANAGER: Displaying preloaded TradPlus/Facebook Native Ad instantly from memory cache!");
-            com.tradplus.ads.open.nativead.TPNative tpNative = (com.tradplus.ads.open.nativead.TPNative) cachedTradPlusNativeAd;
-            cachedTradPlusNativeAd = null; // Consume cache
-
-            boolean shown = TradPlusHelper.showAd(context, container, tpNative);
-            if (shown) {
-                activeAdType = "facebook";
-                SmartWakeAnalytics.logAdShow(context, "facebook");
-                if (callback != null) callback.onAdLoaded(container);
-
-                // Immediately trigger background preloading for the NEXT screen-on event!
-                preloadAds(context, model);
-                return;
-            }
-        }
-
-        // Fallback or Live Loading Queue
-        List<Integer> attemptQueue = new ArrayList<>();
-        attemptQueue.add(primaryType);
-
-        if (model.adsFailPriority != null) {
-            for (int type : model.adsFailPriority) {
-                if (!attemptQueue.contains(type)) {
-                    attemptQueue.add(type);
-                }
-            }
-        }
-
-        Log.d(TAG, "AD MANAGER: Cache missed or unconsumed. Attempting live load queue: " + attemptQueue);
-        attemptNextAd(context, container, model, attemptQueue, 0, callback);
-    }
-
-    private static void attemptNextAd(Context context, ViewGroup container, SmartWakeRemoteModel model, List<Integer> queue, int index, AdLoadCallback callback) {
-        if (index >= queue.size()) {
-            Log.d(TAG, "AD MANAGER: All ad attempts in queue failed or unavailable. Hiding ad container.");
-            if (callback != null) callback.onAdFailedAll();
-            // Still trigger preload attempt in background
-            preloadAds(context, model);
+        if (tryShowByType(context, container, model, primaryType, callback)) {
             return;
         }
 
-        int adType = queue.get(index);
-        Log.d(TAG, "AD MANAGER: Attempting ad type " + adType + " at queue index " + index);
-
-        switch (adType) {
-            case 1: // AdMob Native
-                if (isAdMobAvailable()) {
-                    String admobId = (model.admobNative != null && !model.admobNative.trim().isEmpty())
-                            ? model.admobNative : "ca-app-pub-3940256099942544/2247696110";
-
-                    AdMobHelper.loadNativeAd(context, admobId, new AdMobHelper.AdMobCallback() {
-                        @Override
-                        public void onSuccess(com.google.android.gms.ads.nativead.NativeAd nativeAd) {
-                            View adView = AdMobHelper.renderNativeAdView(context, container, nativeAd);
-                            if (adView != null) {
-                                activeAdType = "admob";
-                                container.removeAllViews();
-                                container.addView(adView);
-                                SmartWakeAnalytics.logAdShow(context, "admob");
-                                if (callback != null) callback.onAdLoaded(adView);
-
-                                // Trigger preloading for NEXT screen-on event!
-                                preloadAds(context, model);
-                            } else {
-                                attemptNextAd(context, container, model, queue, index + 1, callback);
-                            }
-                        }
-
-                        @Override
-                        public void onFailure(String reason) {
-                            attemptNextAd(context, container, model, queue, index + 1, callback);
-                        }
-
-                        @Override
-                        public void onAdClicked() {
-                            SmartWakeAnalytics.logAdClick(context, "admob");
-                            notifyAdClicked();
-                        }
-                    });
-                    return;
-                } else {
-                    Log.w(TAG, "AD MANAGER: AdMob SDK not present in host app. Skipping type 1.");
-                }
-                break;
-
-            case 2: // Facebook / TradPlus Native
-                if (model.fbNative != null && !model.fbNative.trim().isEmpty() && isTradPlusAvailable()) {
-                    TradPlusHelper.loadNativeAd(context, model.fbNative, new TradPlusHelper.TradPlusCallback() {
-                        @Override
-                        public void onSuccess(com.tradplus.ads.open.nativead.TPNative tpNative) {
-                            boolean shown = TradPlusHelper.showAd(context, container, tpNative);
-                            if (shown) {
-                                activeAdType = "facebook";
-                                SmartWakeAnalytics.logAdShow(context, "facebook");
-                                if (callback != null) callback.onAdLoaded(container);
-
-                                // Trigger preloading for NEXT screen-on event!
-                                preloadAds(context, model);
-                            } else {
-                                attemptNextAd(context, container, model, queue, index + 1, callback);
-                            }
-                        }
-
-                        @Override
-                        public void onFailure(String reason) {
-                            attemptNextAd(context, container, model, queue, index + 1, callback);
-                        }
-
-                        @Override
-                        public void onAdClicked() {
-                            SmartWakeAnalytics.logAdClick(context, "facebook");
-                            notifyAdClicked();
-                        }
-                    });
+        // Fallback: other priority types that are already cached / instant (still no live network)
+        if (model.adsFailPriority != null) {
+            for (int type : model.adsFailPriority) {
+                if (type == primaryType) continue;
+                if (tryShowByType(context, container, model, type, callback)) {
                     return;
                 }
-                break;
-
-            case 3: // Custom Native
-                View customView = buildCustomNativeAdView(context, container, model, callback);
-                if (customView != null) {
-                    activeAdType = "custom";
-                    container.removeAllViews();
-                    container.addView(customView);
-                    SmartWakeAnalytics.logAdShow(context, "custom");
-                    if (callback != null) callback.onAdLoaded(customView);
-
-                    // Trigger preloading for NEXT screen-on event!
-                    preloadAds(context, model);
-                    return;
-                }
-                break;
+            }
         }
 
-        attemptNextAd(context, container, model, queue, index + 1, callback);
+        // Last resort: any other cached network ad regardless of priority rotation
+        if (primaryType != 1 && tryShowCachedAdMob(context, container, callback)) return;
+        if (primaryType != 2 && tryShowCachedTradPlus(context, container, callback)) return;
+
+        Log.d(TAG, "AD MANAGER: Cache miss on wake. No live load. Hiding ad.");
+        if (callback != null) callback.onAdFailedAll();
     }
 
-    private static View buildCustomNativeAdView(Context context, ViewGroup container, SmartWakeRemoteModel model, AdLoadCallback callback) {
+    private static boolean tryShowByType(Context context, ViewGroup container, SmartWakeRemoteModel model,
+                                         int adType, AdLoadCallback callback) {
+        switch (adType) {
+            case 1:
+                return tryShowCachedAdMob(context, container, callback);
+            case 2:
+                return tryShowCachedTradPlus(context, container, callback);
+            case 3:
+                return tryShowCustomInstant(context, container, model, callback);
+            default:
+                return false;
+        }
+    }
+
+    private static boolean tryShowCachedAdMob(Context context, ViewGroup container, AdLoadCallback callback) {
+        if (!(cachedAdMobNativeAd instanceof com.google.android.gms.ads.nativead.NativeAd) || !isAdMobAvailable()) {
+            return false;
+        }
+        Log.d(TAG, "AD MANAGER: Instant AdMob from memory cache (consumed).");
+        com.google.android.gms.ads.nativead.NativeAd nativeAd =
+                (com.google.android.gms.ads.nativead.NativeAd) cachedAdMobNativeAd;
+        cachedAdMobNativeAd = null;
+
+        View renderedView = AdMobHelper.renderNativeAdView(context, container, nativeAd);
+        if (renderedView == null) {
+            try {
+                nativeAd.destroy();
+            } catch (Throwable ignored) {
+            }
+            return false;
+        }
+
+        activeAdType = "admob";
+        container.removeAllViews();
+        container.addView(renderedView);
+        SmartWakeAnalytics.logAdShow(context, "admob");
+        if (callback != null) callback.onAdLoaded(renderedView);
+        return true;
+    }
+
+    private static boolean tryShowCachedTradPlus(Context context, ViewGroup container, AdLoadCallback callback) {
+        if (!(cachedTradPlusNativeAd instanceof com.tradplus.ads.open.nativead.TPNative) || !isTradPlusAvailable()) {
+            return false;
+        }
+        Log.d(TAG, "AD MANAGER: Instant TradPlus/Facebook from memory cache (consumed).");
+        com.tradplus.ads.open.nativead.TPNative tpNative =
+                (com.tradplus.ads.open.nativead.TPNative) cachedTradPlusNativeAd;
+        cachedTradPlusNativeAd = null;
+
+        boolean shown = TradPlusHelper.showAd(context, container, tpNative);
+        if (!shown) return false;
+
+        activeAdType = "facebook";
+        SmartWakeAnalytics.logAdShow(context, "facebook");
+        if (callback != null) callback.onAdLoaded(container);
+        return true;
+    }
+
+    /** Custom native is local JSON — sync inflate, zero network delay on wake. */
+    private static boolean tryShowCustomInstant(Context context, ViewGroup container,
+                                                SmartWakeRemoteModel model, AdLoadCallback callback) {
+        View customView = buildCustomNativeAdView(context, container, model);
+        if (customView == null) return false;
+
+        activeAdType = "custom";
+        container.removeAllViews();
+        container.addView(customView);
+        SmartWakeAnalytics.logAdShow(context, "custom");
+        if (callback != null) callback.onAdLoaded(customView);
+        return true;
+    }
+
+    /**
+     * @deprecated Wake path must use {@link #showCachedAdOnly}. Kept for any external callers;
+     * delegates to cache-only (no live load).
+     */
+    public static void loadAndDisplayAd(Context context, ViewGroup container, SmartWakeRemoteModel model, AdLoadCallback callback) {
+        showCachedAdOnly(context, container, model, callback);
+    }
+
+    private static View buildCustomNativeAdView(Context context, ViewGroup container, SmartWakeRemoteModel model) {
         String title = "Special Offer";
         String desc = "Discover amazing features in our app!";
         String cta = "Install Now";
@@ -329,6 +287,8 @@ public class SmartWakeAdManager {
                 if (adObj.link != null && !adObj.link.trim().isEmpty()) link = adObj.link;
                 if (adObj.icon != null && !adObj.icon.trim().isEmpty()) iconUrl = adObj.icon;
             }
+        } else {
+            return null;
         }
 
         try {
@@ -353,9 +313,7 @@ public class SmartWakeAdManager {
                     try {
                         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(finalLink));
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                                | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
                                 | Intent.FLAG_ACTIVITY_NO_HISTORY
-                                | Intent.FLAG_ACTIVITY_NEW_DOCUMENT
                                 | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
                         context.startActivity(intent);
                     } catch (Exception ignored) {

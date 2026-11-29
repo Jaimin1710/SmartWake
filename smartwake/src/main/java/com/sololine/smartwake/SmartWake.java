@@ -92,6 +92,7 @@ public class SmartWake {
 
     /**
      * Launches the LockScreen Activity directly on screen-on.
+     * Single fast path only — no dual PendingIntent + startActivity.
      */
     public static void launchLockScreen(Context context) {
         if (context == null) return;
@@ -107,22 +108,12 @@ public class SmartWake {
         try {
             Intent intent = new Intent(appContext, SmartWakeActivity.class);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION
                     | Intent.FLAG_ACTIVITY_NO_HISTORY
                     | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
-
-            int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                flags |= android.app.PendingIntent.FLAG_IMMUTABLE;
-            }
-            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(appContext, 1002, intent, flags);
-            try {
-                pi.send();
-            } catch (Exception ignored) {
-            }
-
             appContext.startActivity(intent);
-            Log.d(TAG, "LAUNCH LOCKSCREEN: Direct startActivity executed.");
+            Log.d(TAG, "LAUNCH LOCKSCREEN: Single startActivity executed.");
         } catch (Exception e) {
             Log.e(TAG, "LAUNCH LOCKSCREEN ERROR: Failed to launch SmartWakeActivity", e);
         }
