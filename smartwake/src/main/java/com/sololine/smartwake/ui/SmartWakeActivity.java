@@ -58,6 +58,9 @@ public class SmartWakeActivity extends Activity {
     private Runnable keyguardCheckRunnable;
     private boolean preloadScheduled = false;
     private SmartWakeRemoteModel wakeModel;
+    private float swipeStartX, swipeStartY;
+    private boolean swipeTrackingOutsideAd;
+    private static final int SWIPE_UP_THRESHOLD = 90;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -98,16 +101,16 @@ public class SmartWakeActivity extends Activity {
         startKeyguardUnlockMonitor();
 
         View rootLayout = findViewById(R.id.smartwake_root_layout);
-        // CRITICAL: do NOT put OnTouchListener/OnClickListener on full root —
-        // that steals Facebook/TradPlus MediaView + CTA clicks.
         View swipeHint = findViewById(R.id.smartwake_swipe_hint_container);
         if (swipeHint != null) {
+            swipeHint.bringToFront();
+            swipeHint.setElevation(64f);
             setupVerticalSwipeToDismiss(swipeHint);
         }
-        // Empty area tap (outside ad) can still prompt keyguard — use clock area
         View clockContainer = findViewById(R.id.smartwake_clock_container);
         if (clockContainer != null) {
             clockContainer.setOnClickListener(v -> triggerFingerprintKeyguardPrompt());
+            setupVerticalSwipeToDismiss(clockContainer);
         }
         if (rootLayout != null) {
             rootLayout.post(this::setupDeferredAfterFirstFrame);
@@ -276,19 +279,17 @@ public class SmartWakeActivity extends Activity {
 
             @Override
             public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getAction()) {
+                switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        startX = event.getX();
-                        startY = event.getY();
+                        startX = event.getRawX();
+                        startY = event.getRawY();
                         break;
                     case MotionEvent.ACTION_UP:
-                        float endX = event.getX();
-                        float endY = event.getY();
-                        float deltaX = endX - startX;
-                        float deltaY = endY - startY;
-
+                    case MotionEvent.ACTION_CANCEL:
+                        float deltaX = event.getRawX() - startX;
+                        float deltaY = event.getRawY() - startY;
                         if (Math.abs(deltaY) > Math.abs(deltaX) && deltaY < -SWIPE_THRESHOLD) {
-                            Log.d(TAG, "GESTURE: Vertical Swipe-Up detected! Dismissing lockscreen.");
+                            Log.d(TAG, "GESTURE: Swipe-Up on " + v.getClass().getSimpleName());
                             onLockScreenDismissed();
                             return true;
                         }
@@ -297,6 +298,14 @@ public class SmartWakeActivity extends Activity {
                 return false;
             }
         });
+    }
+
+    private static boolean isRawInsideView(View view, float rawX, float rawY) {
+        if (view == null || !view.isShown()) return false;
+        int[] loc = new int[2];
+        view.getLocationOnScreen(loc);
+        return rawX >= loc[0] && rawX <= loc[0] + view.getWidth()
+                && rawY >= loc[1] && rawY <= loc[1] + view.getHeight();
     }
 
     private void triggerFingerprintKeyguardPrompt() {
@@ -518,12 +527,31 @@ public class SmartWakeActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        // Diagnostic only — never consume. Shows whether taps hit FB CTA/title/media.
         int action = ev.getActionMasked();
+        float rawX = ev.getRawX();
+        float rawY = ev.getRawY();
+
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
-            String name = action == MotionEvent.ACTION_DOWN ? "DOWN" : "UP";
-            TradPlusHelper.logTouchHit(ev.getRawX(), ev.getRawY(), name);
+            TradPlusHelper.logTouchHit(rawX, rawY, action == MotionEvent.ACTION_DOWN ? "DOWN" : "UP");
         }
+
+        // Swipe-up unlock outside the ad (ad taps must still reach Facebook)
+        View adContainer = findViewById(R.id.smartwake_ad_container);
+        if (action == MotionEvent.ACTION_DOWN) {
+            swipeStartX = rawX;
+            swipeStartY = rawY;
+            swipeTrackingOutsideAd = !isRawInsideView(adContainer, rawX, rawY);
+        } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                && swipeTrackingOutsideAd) {
+            float dx = rawX - swipeStartX;
+            float dy = rawY - swipeStartY;
+            if (Math.abs(dy) > Math.abs(dx) && dy < -SWIPE_UP_THRESHOLD) {
+                Log.d(TAG, "GESTURE: Swipe-Up outside ad → unlock");
+                onLockScreenDismissed();
+                return true;
+            }
+        }
+
         return super.dispatchTouchEvent(ev);
     }
 

@@ -123,13 +123,15 @@ public class TradPlusHelper {
             nativeAd.showAd(container, render, "");
             Log.i(TAG, "showAd via TPNativeAdRender OK childCount=" + container.getChildCount());
 
-            Runnable bind = () -> {
+            // Bind once after layout has real sizes (stale MediaView bind breaks clicks)
+            container.post(() -> {
                 dumpFbViews(container);
-                forceFacebookClickBind(container, nativeAd);
-            };
-            container.post(bind);
-            container.postDelayed(bind, 300);
-            container.postDelayed(bind, 800);
+                if (container.getWidth() > 0 && container.getChildCount() > 0) {
+                    forceFacebookClickBind(container, nativeAd);
+                } else {
+                    container.postDelayed(() -> forceFacebookClickBind(container, nativeAd), 200);
+                }
+            });
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "showAd RENDER EXCEPTION: " + t.getMessage(), t);
@@ -204,17 +206,23 @@ public class TradPlusHelper {
                 }
             }
 
-            boolean bound = false;
-
-            // Path 1: FacebookNativeAd.registerClickView(ViewGroup, ArrayList)
-            if (baseAd != null) {
-                bound = invokeRegisterClickView(baseAd, (ViewGroup) interactRoot, clickViews)
-                        || invokeRegisterClickView(baseAd, container, clickViews);
+            // CRITICAL: TradPlus registerClickView uses STALE MediaView from load-time
+            // TPNativeAdView — must register LIVE tree MediaView or clicks never fire.
+            if (baseAd != null && mediaView != null) {
+                patchTpNativeAdViewMedia(baseAd, mediaView);
             }
 
-            // Path 2: NativeAd.registerViewForInteraction(View, MediaView, ImageView, List)
-            if (!bound && fbNative != null && mediaView != null && icon != null) {
-                bound = invokeFbRegisterViewForInteraction(fbNative, interactRoot, mediaView, icon, clickViews);
+            boolean bound = false;
+
+            // Prefer direct FB SDK bind with LIVE MediaView (the one on screen)
+            if (fbNative != null && mediaView != null && icon != null) {
+                bound = invokeFbRegisterViewForInteraction(
+                        fbNative, interactRoot, mediaView, icon, clickViews);
+            }
+
+            // Fallback: TradPlus helper after patching live MediaView into TPNativeAdView
+            if (!bound && baseAd != null) {
+                bound = invokeRegisterClickView(baseAd, (ViewGroup) interactRoot, clickViews);
             }
 
             if (fbNative != null) {
@@ -242,6 +250,47 @@ public class TradPlusHelper {
             }
         } catch (Throwable t) {
             Log.e(TAG, "FORCE_BIND EXCEPTION: " + t.getMessage(), t);
+        }
+    }
+
+    /** Point FacebookNativeAd's TPNativeAdView at the on-screen MediaView. */
+    private static void patchTpNativeAdViewMedia(TPBaseAd baseAd, View liveMedia) {
+        try {
+            Method getTpView = baseAd.getClass().getMethod("getTPNativeView");
+            Object tpView = getTpView.invoke(baseAd);
+            if (!(tpView instanceof TPNativeAdView)) return;
+            Class<?> c = tpView.getClass();
+            while (c != null) {
+                for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                    try {
+                        f.setAccessible(true);
+                        Object cur = f.get(tpView);
+                        if (cur != null && cur.getClass().getName().contains("MediaView")) {
+                            f.set(tpView, liveMedia);
+                            Log.i(TAG, "patched TPNativeAdView." + f.getName() + " → live MediaView");
+                            return;
+                        }
+                        // Also set null media fields that are typed as View
+                        if (cur == null && View.class.isAssignableFrom(f.getType())
+                                && f.getName().toLowerCase().contains("media")) {
+                            f.set(tpView, liveMedia);
+                            Log.i(TAG, "patched TPNativeAdView." + f.getName() + " (was null)");
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                c = c.getSuperclass();
+            }
+            // Last resort: try common setter
+            try {
+                Method set = tpView.getClass().getMethod("setMediaView", View.class);
+                set.invoke(tpView, liveMedia);
+                Log.i(TAG, "patched via setMediaView");
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "patchTpNativeAdViewMedia: " + t.getMessage());
         }
     }
 
