@@ -102,6 +102,19 @@ public class SmartWake {
             return;
         }
 
+        // Respect server show_lockscreen=false
+        try {
+            String json = SmartWakeConfig.getLastConfigJson(context);
+            if (json != null && !json.trim().isEmpty()) {
+                SmartWakeRemoteModel model = SmartWakeApiClient.parseConfigJson(json);
+                if (model != null && !model.showLockscreen) {
+                    Log.d(TAG, "LAUNCH LOCKSCREEN: skipped (show_lockscreen=false)");
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
         Log.d(TAG, "LAUNCH LOCKSCREEN: Triggering SmartWakeActivity...");
         Context appContext = context.getApplicationContext();
 

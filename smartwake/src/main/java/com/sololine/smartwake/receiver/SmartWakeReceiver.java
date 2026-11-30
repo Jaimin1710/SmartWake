@@ -10,6 +10,7 @@ import com.sololine.smartwake.SmartWakeConfig;
 import com.sololine.smartwake.ads.SmartWakeAdManager;
 import com.sololine.smartwake.model.SmartWakeRemoteModel;
 import com.sololine.smartwake.net.SmartWakeApiClient;
+import com.sololine.smartwake.ui.SmartWakeUnlockDialogActivity;
 import com.sololine.smartwake.util.SmartWakeGuard;
 
 public class SmartWakeReceiver extends BroadcastReceiver {
@@ -23,28 +24,58 @@ public class SmartWakeReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         Log.d(TAG, "RECEIVER onReceive action: " + action);
 
+        if (!SmartWakeConfig.isEnabled(context)) {
+            Log.d(TAG, "RECEIVER: SmartWake disabled. Ignoring " + action);
+            return;
+        }
+
+        SmartWakeRemoteModel model = readCachedModel(context);
+
         if (Intent.ACTION_SCREEN_ON.equals(action)) {
-            if (SmartWakeConfig.isEnabled(context)) {
-                if (SmartWakeGuard.shouldSkipSmartWake(context)) {
-                    Log.d(TAG, "RECEIVER: Active Call, Ringtone, or Alarm detected. Skipping SmartWake.");
-                    return;
-                }
-                // Fast path only — Activity paints cached center ad; no preload/API here
-                Log.d(TAG, "RECEIVER: Screen-On → showNow (instant cache ad path).");
+            if (SmartWakeGuard.shouldSkipSmartWake(context)) {
+                Log.d(TAG, "RECEIVER: Active Call/Ringtone/Alarm. Skipping.");
+                return;
+            }
+            if (model != null && model.showLockscreen) {
+                Log.d(TAG, "RECEIVER: Screen-On → lockscreen (show_lockscreen=true)");
                 SmartWake.showNow(context);
             } else {
-                Log.d(TAG, "RECEIVER: SmartWake is disabled in config. Ignoring ACTION_SCREEN_ON.");
-            }
-        } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
-            if (SmartWakeConfig.isEnabled(context)) {
-                // Ensure next wake has a fresh preloaded ad ready
-                Log.d(TAG, "RECEIVER: Screen-Off → preloadAds for next power-on.");
-                String cachedJson = SmartWakeConfig.getLastConfigJson(context);
-                if (cachedJson != null && !cachedJson.trim().isEmpty()) {
-                    SmartWakeRemoteModel model = SmartWakeApiClient.parseConfigJson(cachedJson);
+                Log.d(TAG, "RECEIVER: Screen-On → lockscreen OFF (show_lockscreen=false)");
+                // Keep ads warm for post-unlock dialog
+                if (model != null && model.showDialog) {
                     SmartWakeAdManager.preloadAds(context.getApplicationContext(), model);
                 }
             }
+        } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+            // Phone unlocked. If lockscreen is OFF but showdialog=true → bottom dialog only.
+            // If lockscreen is ON, SmartWakeActivity already launches dialog on dismiss.
+            if (model != null && model.showDialog && !model.showLockscreen) {
+                Log.d(TAG, "RECEIVER: USER_PRESENT → unlock dialog only (no lockscreen)");
+                if (SmartWakeGuard.shouldSkipSmartWake(context)) {
+                    Log.d(TAG, "RECEIVER: Skip unlock dialog (call/alarm).");
+                    return;
+                }
+                SmartWakeUnlockDialogActivity.launchIfEnabled(context.getApplicationContext());
+            } else {
+                Log.d(TAG, "RECEIVER: USER_PRESENT — dialog via lockscreen path or showdialog=false");
+            }
+        } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+            Log.d(TAG, "RECEIVER: Screen-Off → preloadAds");
+            if (model != null) {
+                SmartWakeAdManager.preloadAds(context.getApplicationContext(), model);
+            }
         }
+    }
+
+    private static SmartWakeRemoteModel readCachedModel(Context context) {
+        try {
+            String cachedJson = SmartWakeConfig.getLastConfigJson(context);
+            if (cachedJson != null && !cachedJson.trim().isEmpty()) {
+                return SmartWakeApiClient.parseConfigJson(cachedJson);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "RECEIVER: config read failed: " + t.getMessage());
+        }
+        return null;
     }
 }
