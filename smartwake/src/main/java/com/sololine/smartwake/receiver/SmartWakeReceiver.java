@@ -10,7 +10,7 @@ import com.sololine.smartwake.SmartWakeConfig;
 import com.sololine.smartwake.ads.SmartWakeAdManager;
 import com.sololine.smartwake.model.SmartWakeRemoteModel;
 import com.sololine.smartwake.net.SmartWakeApiClient;
-import com.sololine.smartwake.ui.SmartWakeUnlockDialogActivity;
+import com.sololine.smartwake.ui.UnlockDialogTrigger;
 import com.sololine.smartwake.util.SmartWakeGuard;
 
 public class SmartWakeReceiver extends BroadcastReceiver {
@@ -41,34 +41,22 @@ public class SmartWakeReceiver extends BroadcastReceiver {
                 SmartWake.showNow(context);
             } else {
                 Log.d(TAG, "RECEIVER: Screen-On → lockscreen OFF (show_lockscreen=false)");
-                // Keep ads warm for post-unlock dialog
                 if (model != null && model.showDialog) {
-                    SmartWakeAdManager.preloadAds(context.getApplicationContext(), model);
+                    // Ads warm + watch unlock (USER_PRESENT often missing on Samsung)
+                    UnlockDialogTrigger.watchAfterScreenOn(context, model);
                 }
             }
         } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
-            // Phone unlocked. If lockscreen is OFF but showdialog=true → bottom dialog only.
-            // If lockscreen is ON, SmartWakeActivity already launches dialog on dismiss.
             if (model != null && model.showDialog && !model.showLockscreen) {
-                Log.d(TAG, "RECEIVER: USER_PRESENT → unlock dialog only (no lockscreen)");
-                if (SmartWakeGuard.shouldSkipSmartWake(context)) {
-                    Log.d(TAG, "RECEIVER: Skip unlock dialog (call/alarm).");
-                    return;
-                }
-                final Context appCtx = context.getApplicationContext();
-                // Preload first, slight delay so AdMob/FB cache can fill before dialog opens
-                SmartWakeAdManager.preloadAds(appCtx, model);
-                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-                        () -> SmartWakeUnlockDialogActivity.launchIfEnabled(appCtx),
-                        600
-                );
+                Log.d(TAG, "RECEIVER: USER_PRESENT → unlock dialog path");
+                UnlockDialogTrigger.onUserPresent(context, model);
             } else {
-                Log.d(TAG, "RECEIVER: USER_PRESENT — dialog via lockscreen path or showdialog=false"
-                        + " modelNull=" + (model == null)
+                Log.d(TAG, "RECEIVER: USER_PRESENT — lockscreen path or showdialog=false"
                         + " showDialog=" + (model != null && model.showDialog)
                         + " showLockscreen=" + (model != null && model.showLockscreen));
             }
         } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+            UnlockDialogTrigger.onScreenOff();
             Log.d(TAG, "RECEIVER: Screen-Off → preloadAds");
             if (model != null) {
                 SmartWakeAdManager.preloadAds(context.getApplicationContext(), model);
