@@ -27,13 +27,14 @@
             android:theme="@style/Theme.SmartWake.LockScreen"
             tools:targetApi="o_mr1" />
 
-        <!-- Post-unlock bottom ad dialog (server showdialog=true) -->
+        <!-- Post-unlock bottom ad dialog: isolated task, never in Recents (even after ad click) -->
         <activity
             android:name=".ui.SmartWakeUnlockDialogActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:launchMode="singleTop"
-            android:taskAffinity=""
+            android:launchMode="singleInstance"
+            android:taskAffinity="com.sololine.smartwake.unlockdialog.task"
+            android:noHistory="false"
             android:theme="@style/Theme.SmartWake.UnlockDialog" />
 
         <!-- Background Monitoring Service -->

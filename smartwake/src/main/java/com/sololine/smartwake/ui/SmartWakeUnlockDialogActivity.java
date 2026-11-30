@@ -63,10 +63,12 @@ public class SmartWakeUnlockDialogActivity extends Activity {
             sLaunching = true;
             Context app = context.getApplicationContext();
             Intent intent = new Intent(app, SmartWakeUnlockDialogActivity.class);
+            // Isolated task — must NOT join host app task (that surfaces app in Recents)
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                    | Intent.FLAG_ACTIVITY_NO_USER_ACTION);
             app.startActivity(intent);
             MAIN.postDelayed(() -> sLaunching = false, 2000);
         } catch (Throwable t) {
@@ -191,7 +193,8 @@ public class SmartWakeUnlockDialogActivity extends Activity {
             public void onAdClicked() {
                 SmartWakeAnalytics.logEvent(SmartWakeUnlockDialogActivity.this,
                         SmartWakeAnalytics.EVENT_AD_CLICK, null);
-                MAIN.postDelayed(() -> closeWithAnimation(), 400);
+                // Remove dialog task ASAP so host app never sticks in Recents after CTR
+                MAIN.postDelayed(() -> removeTaskNow(), 350);
             }
         });
     }
@@ -210,20 +213,26 @@ public class SmartWakeUnlockDialogActivity extends Activity {
         }
     }
 
-    private void finishSilently() {
+    /** Always wipe this isolated task — never leave host app in Recents. */
+    private void removeTaskNow() {
         if (isFinishing()) return;
         closing = true;
-        if (root != null) {
-            root.setVisibility(View.GONE);
+        try {
+            finishAndRemoveTask();
+        } catch (Throwable t) {
+            finish();
         }
-        finish();
         overridePendingTransition(0, 0);
+    }
+
+    private void finishSilently() {
+        removeTaskNow();
     }
 
     private void closeWithAnimation() {
         if (closing || isFinishing()) return;
         if (!dialogVisible) {
-            finishSilently();
+            removeTaskNow();
             return;
         }
         closing = true;
@@ -234,14 +243,28 @@ public class SmartWakeUnlockDialogActivity extends Activity {
                 @Override public void onAnimationRepeat(Animation animation) { }
                 @Override
                 public void onAnimationEnd(Animation animation) {
-                    finish();
+                    try {
+                        finishAndRemoveTask();
+                    } catch (Throwable t) {
+                        finish();
+                    }
                     overridePendingTransition(0, R.anim.smartwake_fade_out);
                 }
             });
             sheet.startAnimation(slideOut);
         } else {
-            finish();
-            overridePendingTransition(0, R.anim.smartwake_fade_out);
+            removeTaskNow();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // Ad click / external app took focus — drop our task so Recents stays clean
+        if (dialogVisible && !isFinishing()) {
+            MAIN.post(() -> {
+                if (!isFinishing()) removeTaskNow();
+            });
         }
     }
 
