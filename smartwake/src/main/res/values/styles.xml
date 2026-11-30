@@ -15,4 +15,22 @@
         <item name="android:showWhenLocked" tools:targetApi="o_mr1">true</item>
         <item name="android:turnScreenOn" tools:targetApi="o_mr1">true</item>
     </style>
+
+    <!-- Post-unlock bottom ad dialog (not over lock screen) -->
+    <style name="Theme.SmartWake.UnlockDialog" parent="Theme.MaterialComponents.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowFullscreen">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@style/Animation.SmartWake.UnlockDialog</item>
+    </style>
+
+    <style name="Animation.SmartWake.UnlockDialog" parent="@android:style/Animation.Activity">
+        <item name="android:windowEnterAnimation">@anim/smartwake_fade_in</item>
+        <item name="android:windowExitAnimation">@anim/smartwake_fade_out</item>
+    </style>
 </resources>

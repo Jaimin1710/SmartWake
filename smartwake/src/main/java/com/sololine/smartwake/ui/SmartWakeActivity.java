@@ -61,6 +61,7 @@ public class SmartWakeActivity extends Activity {
     private float swipeStartX, swipeStartY;
     private boolean swipeTrackingOutsideAd;
     private boolean fbClickFinishPending;
+    private boolean dismissFromAdClick;
     private static final int SWIPE_UP_THRESHOLD = 90;
 
     @Override
@@ -136,6 +137,7 @@ public class SmartWakeActivity extends Activity {
         }
         preloadScheduled = false;
         fbClickFinishPending = false;
+        dismissFromAdClick = false;
         SmartWakeConfig.incrementScreenOnCount(this);
         String jsonConfig = SmartWakeConfig.getLastConfigJson(this);
         if (jsonConfig != null && !jsonConfig.trim().isEmpty()) {
@@ -220,6 +222,7 @@ public class SmartWakeActivity extends Activity {
                     SmartWakeAnalytics.logEvent(SmartWakeActivity.this, SmartWakeAnalytics.EVENT_AD_CLICK, null);
                     String adType = SmartWakeAdManager.getActiveAdType();
                     Log.d(TAG, "AD CLICK → unlock path type=" + adType);
+                    dismissFromAdClick = true;
                     if ("facebook".equals(adType)) {
                         // Keep activity alive so Play Store can open after keyguard dismiss
                         scheduleFinishAfterFbClick();
@@ -608,6 +611,15 @@ public class SmartWakeActivity extends Activity {
             KeyguardManager keyguardManager = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
             if (keyguardManager != null) {
                 keyguardManager.requestDismissKeyguard(this, null);
+            }
+        }
+
+        // Server showdialog=true → bottom ad dialog after unlock (skip if leaving for ad CTR)
+        if (!dismissFromAdClick) {
+            try {
+                SmartWakeUnlockDialogActivity.launchIfEnabled(getApplicationContext());
+            } catch (Throwable t) {
+                Log.w(TAG, "UnlockDialog launch error: " + t.getMessage());
             }
         }
 

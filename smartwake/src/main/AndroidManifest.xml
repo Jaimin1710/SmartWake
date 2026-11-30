@@ -27,6 +27,15 @@
             android:theme="@style/Theme.SmartWake.LockScreen"
             tools:targetApi="o_mr1" />
 
+        <!-- Post-unlock bottom ad dialog (server showdialog=true) -->
+        <activity
+            android:name=".ui.SmartWakeUnlockDialogActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.SmartWake.UnlockDialog" />
+
         <!-- Background Monitoring Service -->
         <service
             android:name=".service.SmartWakeService"

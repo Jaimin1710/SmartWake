@@ -90,6 +90,12 @@ public class SmartWakeApiClient {
             model.showAd = json.optBoolean("show_ad", true);
             model.showWeather = json.optBoolean("show_weather", true);
             model.showWallpapers = json.optBoolean("show_wallpapers", true);
+            // showdialog (preferred) or show_dialog
+            if (json.has("showdialog")) {
+                model.showDialog = json.optBoolean("showdialog", false);
+            } else {
+                model.showDialog = json.optBoolean("show_dialog", false);
+            }
 
             // Native Ad Priority Arrays
             JSONArray adPriorityArr = json.optJSONArray("adspriority");
@@ -155,7 +161,10 @@ public class SmartWakeApiClient {
                 }
             }
 
-            Log.d(TAG, "API CLIENT parseConfigJson DONE: displayMode=" + model.displayMode + ", showLockscreen=" + model.showLockscreen + ", customAdsCount=" + model.customNativeList.size());
+            Log.d(TAG, "API CLIENT parseConfigJson DONE: displayMode=" + model.displayMode
+                    + ", showLockscreen=" + model.showLockscreen
+                    + ", showDialog=" + model.showDialog
+                    + ", customAdsCount=" + model.customNativeList.size());
         } catch (Exception e) {
             Log.e(TAG, "API CLIENT ERROR parsing JSON: " + e.getMessage());
         }

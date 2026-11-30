@@ -14,6 +14,12 @@ public class SmartWakeRemoteModel {
     public boolean showWeather = true;
     public boolean showWallpapers = true;
 
+    /**
+     * Server: showdialog / show_dialog.
+     * When true, after phone unlock a bottom dialog slides up (with ad + X close).
+     */
+    public boolean showDialog = false;
+
     // Ad Priorities: 1 = AdMob Native, 2 = Facebook Native, 3 = Custom Native
     public List<Integer> adsPriority = new ArrayList<>();
     public List<Integer> adsFailPriority = new ArrayList<>();
