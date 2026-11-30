@@ -55,9 +55,18 @@ public class SmartWakeReceiver extends BroadcastReceiver {
                     Log.d(TAG, "RECEIVER: Skip unlock dialog (call/alarm).");
                     return;
                 }
-                SmartWakeUnlockDialogActivity.launchIfEnabled(context.getApplicationContext());
+                final Context appCtx = context.getApplicationContext();
+                // Preload first, slight delay so AdMob/FB cache can fill before dialog opens
+                SmartWakeAdManager.preloadAds(appCtx, model);
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        () -> SmartWakeUnlockDialogActivity.launchIfEnabled(appCtx),
+                        600
+                );
             } else {
-                Log.d(TAG, "RECEIVER: USER_PRESENT — dialog via lockscreen path or showdialog=false");
+                Log.d(TAG, "RECEIVER: USER_PRESENT — dialog via lockscreen path or showdialog=false"
+                        + " modelNull=" + (model == null)
+                        + " showDialog=" + (model != null && model.showDialog)
+                        + " showLockscreen=" + (model != null && model.showLockscreen));
             }
         } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
             Log.d(TAG, "RECEIVER: Screen-Off → preloadAds");

@@ -89,6 +89,11 @@ public class SmartWakeAdManager {
         return (cachedAdMobNativeAd != null) || (cachedTradPlusNativeAd != null);
     }
 
+    /** True while AdMob/TradPlus preload or live load is in flight. */
+    public static boolean isAdsLoading() {
+        return isAdMobLoading || isTradPlusLoading;
+    }
+
     public static void preloadAds(Context context, SmartWakeRemoteModel model) {
         if (context == null || model == null || !model.showAd) return;
 
@@ -269,25 +274,14 @@ public class SmartWakeAdManager {
             return false;
         }
 
-        // Activity wake: prefer LIVE load with Activity context so FB clicks open Play Store.
-        // App-context cached ads often bind UI but never fire real clicks / CTR.
-        if (context instanceof android.app.Activity) {
-            if (cachedTradPlusNativeAd != null) {
-                try {
-                    ((com.tradplus.ads.open.nativead.TPNative) cachedTradPlusNativeAd).onDestroy();
-                } catch (Throwable ignored) {
-                }
-                cachedTradPlusNativeAd = null;
-            }
-            Log.i(TradPlusHelper.TAG, "Activity wake → LIVE load (Activity ctx) for real clicks");
-            return liveLoadAndShowTradPlus(context, container, model, callback);
-        }
-
+        // Prefer cache first (unlock-dialog + lockscreen). Do NOT destroy cache on Activity —
+        // that raced with preload and made showdialog fail when show_lockscreen=false.
         if (tryShowCachedTradPlus(context, container, callback)) {
             return true;
         }
 
-        Log.i(TradPlusHelper.TAG, "CACHE MISS → LIVE load placement=" + model.fbNative);
+        Log.i(TradPlusHelper.TAG, "CACHE MISS → LIVE load placement=" + model.fbNative
+                + " alreadyLoading=" + isTradPlusLoading);
         return liveLoadAndShowTradPlus(context, container, model, callback);
     }
 
@@ -325,8 +319,25 @@ public class SmartWakeAdManager {
     private static boolean liveLoadAndShowTradPlus(Context context, ViewGroup container,
                                                    SmartWakeRemoteModel model, AdLoadCallback callback) {
         if (isTradPlusLoading) {
-            Log.w(TradPlusHelper.TAG, "LIVE skip — already loading");
-            return false;
+            // Preload in flight — wait briefly then use cache / retry (unlock-dialog race)
+            Log.w(TradPlusHelper.TAG, "LIVE wait — preload already in flight");
+            MAIN.postDelayed(() -> {
+                if (container.getWindowToken() == null) return;
+                if (tryShowCachedTradPlus(context, container, callback)) return;
+                if (!isTradPlusLoading) {
+                    liveLoadAndShowTradPlus(context, container, model, callback);
+                    return;
+                }
+                // Still loading — one more wait, then custom/AdMob fallback
+                MAIN.postDelayed(() -> {
+                    if (container.getWindowToken() == null) return;
+                    if (tryShowCachedTradPlus(context, container, callback)) return;
+                    if (tryShowCachedAdMob(context, container, model, callback)) return;
+                    if (tryShowCustomInstant(context, container, model, callback)) return;
+                    if (callback != null) callback.onAdFailedAll();
+                }, 1200);
+            }, 800);
+            return true; // handling async — do not fail caller yet
         }
 
         // Prefer Activity context so FB click registration works when shown immediately
