@@ -9,7 +9,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Build;
 import android.os.IBinder;
-import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 
@@ -24,7 +23,6 @@ import com.sololine.smartwake.receiver.SmartWakeReceiver;
  */
 public class SmartWakeService extends Service {
 
-    private static final String TAG = "SmartWake";
     /** New channel id so IMPORTANCE_MIN is applied (Android locks channel importance after create). */
     private static final String CHANNEL_ID = "smartwake_fgs_min_v2";
     private static final int NOTIFICATION_ID = 9901;
@@ -35,13 +33,11 @@ public class SmartWakeService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        Log.d(TAG, "SERVICE onCreate executed.");
         registerScreenReceiver();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        Log.d(TAG, "SERVICE onStartCommand executed.");
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
@@ -53,9 +49,7 @@ public class SmartWakeService extends Service {
                 } else {
                     startForeground(NOTIFICATION_ID, notification);
                 }
-                Log.d(TAG, "SERVICE startForeground silent MIN notification active.");
             } catch (Exception e) {
-                Log.w(TAG, "SERVICE startForeground failed: " + e.getMessage());
             }
         }
 
@@ -133,7 +127,6 @@ public class SmartWakeService extends Service {
                 registerReceiver(screenReceiver, filter);
             }
             isRegistered = true;
-            Log.d(TAG, "SERVICE: Dynamic ScreenReceiver registered.");
         }
     }
 
@@ -142,10 +135,8 @@ public class SmartWakeService extends Service {
             try {
                 unregisterReceiver(screenReceiver);
             } catch (Exception e) {
-                Log.e(TAG, "SERVICE: Error unregistering receiver", e);
             }
             isRegistered = false;
-            Log.d(TAG, "SERVICE: Dynamic ScreenReceiver unregistered.");
         }
     }
 
@@ -161,7 +152,6 @@ public class SmartWakeService extends Service {
         if (listener != null) {
             listener.onServiceStopped();
         }
-        Log.d(TAG, "SERVICE onDestroy executed.");
         super.onDestroy();
     }
 }

@@ -4,12 +4,10 @@ import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.ContextWrapper;
-import android.graphics.Rect;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.util.Log;
 import android.view.MotionEvent;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -36,8 +34,6 @@ import java.util.WeakHashMap;
 
 /**
  * Facebook/TradPlus native ads on lockscreen.
- * Filter: adb logcat -s SmartWake_FB
- *
  * Lockscreen click: if keyguard is locked, FB's Play Store intent fails.
  * We gate touches — dismiss keyguard first, then performClick() so FB opens
  * the destination after unlock. Do NOT setOnClickListener on CTA.
@@ -45,7 +41,6 @@ import java.util.WeakHashMap;
  */
 public class TradPlusHelper {
 
-    public static final String TAG = "SmartWake_FB";
     private static final String TAG_ICON = "tp_icon";
     private static final String TAG_ADCHOICES = "tp_adchoices";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -55,12 +50,6 @@ public class TradPlusHelper {
     private static final WeakHashMap<TPNative, TPBaseAd> sBaseAds = new WeakHashMap<>();
     private static final WeakHashMap<TPNative, Object> sFbNatives = new WeakHashMap<>();
 
-    private static View sLastFbRoot;
-    private static View sLastCta;
-    private static View sLastTitle;
-    private static View sLastMediaWrap;
-    private static View sLastChoices;
-    private static View sLastMediaView;
     private static volatile boolean sUnlockScheduled;
     private static volatile boolean sBindDone;
     private static volatile boolean sClickReplayInFlight;
@@ -73,8 +62,6 @@ public class TradPlusHelper {
     }
 
     public static void loadNativeAd(Context context, String placementId, TradPlusCallback callback) {
-        Log.i(TAG, "loadNativeAd placement=" + placementId
-                + " ctx=" + (context != null ? context.getClass().getSimpleName() : "null"));
         if (context == null || placementId == null || placementId.trim().isEmpty()) {
             if (callback != null) callback.onFailure("Empty TradPlus placement id");
             return;
@@ -82,13 +69,10 @@ public class TradPlusHelper {
 
         try {
             Context loadCtx = resolveActivityContext(context);
-            Log.i(TAG, "load using ctx=" + loadCtx.getClass().getSimpleName());
             TPNative nativeAd = new TPNative(loadCtx, placementId.trim());
             nativeAd.setAdListener(createTpListener(nativeAd, callback, loadCtx));
             nativeAd.loadAd();
-            Log.i(TAG, "loadAd() invoked");
         } catch (Throwable t) {
-            Log.e(TAG, "loadNativeAd EXCEPTION: " + t.getMessage(), t);
             if (callback != null) {
                 callback.onFailure(t.getMessage() != null ? t.getMessage() : "TradPlus load crash");
             }
@@ -96,11 +80,7 @@ public class TradPlusHelper {
     }
 
     public static boolean showAd(Context context, ViewGroup container, TPNative nativeAd) {
-        Log.i(TAG, "showAd START isReady=" + safeIsReady(nativeAd)
-                + " hasBaseAd=" + (sBaseAds.get(nativeAd) != null)
-                + " hasFbNative=" + (sFbNatives.get(nativeAd) != null));
         if (container == null || nativeAd == null) {
-            Log.e(TAG, "showAd ABORT null");
             return false;
         }
 
@@ -129,17 +109,13 @@ public class TradPlusHelper {
             container.setFocusable(false);
 
             Context inflateCtx = sShowActivityContext;
-            Log.i(TAG, "show inflateCtx=" + (inflateCtx != null ? inflateCtx.getClass().getSimpleName() : "null"));
 
             try {
                 TPNativeAdRender render = createClickableRender(inflateCtx);
                 nativeAd.showAd(container, render, "");
-                Log.i(TAG, "showAd via TPNativeAdRender OK childCount=" + container.getChildCount());
             } catch (Throwable renderErr) {
-                Log.w(TAG, "TPNativeAdRender failed, layout-id fallback: " + renderErr.getMessage());
                 container.removeAllViews();
                 nativeAd.showAd(container, R.layout.item_smart_wake_tradplus_native, "");
-                Log.i(TAG, "showAd layout-id OK childCount=" + container.getChildCount());
             }
 
             // Bind once views have real sizes — FB requires non-zero MediaView
@@ -151,8 +127,6 @@ public class TradPlusHelper {
                         container.getViewTreeObserver().removeOnGlobalLayoutListener(this);
                     } catch (Throwable ignored) {
                     }
-                    Log.i(TAG, "onGlobalLayout w=" + container.getWidth() + " h=" + container.getHeight());
-                    dumpFbViews(container);
                     forceFacebookClickBind(container, nativeAd);
                     installLockscreenClickGate(container);
                 }
@@ -165,7 +139,6 @@ public class TradPlusHelper {
             });
             return true;
         } catch (Throwable t) {
-            Log.e(TAG, "showAd RENDER EXCEPTION: " + t.getMessage(), t);
             return false;
         }
     }
@@ -205,8 +178,6 @@ public class TradPlusHelper {
                     return true;
                 }
                 sClickReplayInFlight = true;
-                Log.i(TAG, "CTA gated: keyguard locked → dismiss then replay click on "
-                        + v.getClass().getSimpleName());
 
                 Activity activity = null;
                 Context ctx = sShowActivityContext;
@@ -223,19 +194,16 @@ public class TradPlusHelper {
                         km.requestDismissKeyguard(activity, new KeyguardManager.KeyguardDismissCallback() {
                             @Override
                             public void onDismissSucceeded() {
-                                Log.i(TAG, "Keyguard dismissed → replay FB click");
                                 replayFbClick(clickTarget);
                             }
 
                             @Override
                             public void onDismissCancelled() {
-                                Log.w(TAG, "Keyguard dismiss cancelled → still replay FB click");
                                 replayFbClick(clickTarget);
                             }
 
                             @Override
                             public void onDismissError() {
-                                Log.w(TAG, "Keyguard dismiss error → still replay FB click");
                                 replayFbClick(clickTarget);
                             }
                         });
@@ -262,9 +230,7 @@ public class TradPlusHelper {
                 mediaView.setOnTouchListener(gate);
                 gated++;
             }
-            Log.i(TAG, "Lockscreen click gate installed on " + gated + " views");
         } catch (Throwable t) {
-            Log.e(TAG, "installLockscreenClickGate: " + t.getMessage(), t);
         }
     }
 
@@ -272,8 +238,6 @@ public class TradPlusHelper {
         MAIN.post(() -> {
             try {
                 if (target == null) return;
-                Log.i(TAG, "replayFbClick on " + target.getClass().getSimpleName()
-                        + " locked=" + isKeyguardLocked(sShowActivityContext));
 
                 // Temporarily clear gate so synthetic touch reaches FB (not re-gated)
                 target.setOnTouchListener(null);
@@ -293,7 +257,6 @@ public class TradPlusHelper {
                 // Also fire click listeners FB may have registered
                 target.performClick();
             } catch (Throwable t) {
-                Log.e(TAG, "replayFbClick failed: " + t.getMessage(), t);
             } finally {
                 MAIN.postDelayed(() -> sClickReplayInFlight = false, 1500);
             }
@@ -316,7 +279,6 @@ public class TradPlusHelper {
         try {
             View root = container.getChildCount() > 0 ? container.getChildAt(0) : null;
             if (root == null) {
-                Log.e(TAG, "FORCE_BIND FAIL: no ad root");
                 return;
             }
 
@@ -364,10 +326,7 @@ public class TradPlusHelper {
                         if (obj != null && "com.facebook.ads.NativeAd".equals(obj.getClass().getName())) {
                             fbNative = obj;
                         }
-                        Log.i(TAG, "FORCE_BIND networkObj="
-                                + (obj != null ? obj.getClass().getName() : "null"));
                     } catch (Throwable t) {
-                        Log.w(TAG, "getNetworkObj: " + t.getMessage());
                     }
                 }
                 if (fbNative != null) sFbNatives.put(tpNative, fbNative);
@@ -385,31 +344,12 @@ public class TradPlusHelper {
             }
             // Soft FB re-bind without unregisterView
             if (!bound && fbNative != null && mediaView != null) {
-                bound = invokeFbRegisterViewForInteraction(
+                invokeFbRegisterViewForInteraction(
                         fbNative, interactRoot, mediaView, icon, clickViews, false);
             }
 
-            sLastFbRoot = root;
-            sLastCta = cta;
-            sLastTitle = title;
-            sLastMediaWrap = root.findViewById(R.id.tp_native_main_image);
-            sLastMediaView = mediaView;
-            sLastChoices = choices;
             sBindDone = true;
-
-            if (bound) {
-                Log.i(TAG, "FORCE_BIND OK root=" + interactRoot.getClass().getSimpleName()
-                        + " clicks=" + clickViews.size()
-                        + " media=" + (mediaView != null)
-                        + " fbNative=" + (fbNative != null));
-            } else {
-                Log.w(TAG, "FORCE_BIND soft-miss — relying on TPNativeAdRender clickViews"
-                        + " media=" + (mediaView != null)
-                        + " baseAd=" + (baseAd != null)
-                        + " fbNative=" + (fbNative != null));
-            }
         } catch (Throwable t) {
-            Log.e(TAG, "FORCE_BIND EXCEPTION: " + t.getMessage(), t);
         }
     }
 
@@ -421,7 +361,6 @@ public class TradPlusHelper {
             try {
                 Method set = tpView.getClass().getMethod("setMediaView", View.class);
                 set.invoke(tpView, liveMedia);
-                Log.i(TAG, "patched via setMediaView");
                 return;
             } catch (Throwable ignored) {
             }
@@ -433,7 +372,6 @@ public class TradPlusHelper {
                         Object cur = f.get(tpView);
                         if (cur != null && cur.getClass().getName().contains("MediaView")) {
                             f.set(tpView, liveMedia);
-                            Log.i(TAG, "patched TPNativeAdView." + f.getName());
                             return;
                         }
                     } catch (Throwable ignored) {
@@ -442,7 +380,6 @@ public class TradPlusHelper {
                 c = c.getSuperclass();
             }
         } catch (Throwable t) {
-            Log.w(TAG, "patchTpNativeAdViewMedia: " + t.getMessage());
         }
     }
 
@@ -459,14 +396,11 @@ public class TradPlusHelper {
                 }
             }
             if (m == null) {
-                Log.w(TAG, "registerClickView not found on " + baseAd.getClass().getName());
                 return false;
             }
             m.invoke(baseAd, root, clicks);
-            Log.i(TAG, "FORCE_BIND via registerClickView OK");
             return true;
         } catch (Throwable t) {
-            Log.e(TAG, "registerClickView: " + t.getMessage(), t);
             return false;
         }
     }
@@ -532,15 +466,12 @@ public class TradPlusHelper {
             }
 
             if (register == null) {
-                Log.e(TAG, "registerViewForInteraction signature not found");
                 return false;
             }
 
             register.invoke(fbNative, argsToPass);
-            Log.i(TAG, "FORCE_BIND via registerViewForInteraction OK args=" + argsToPass.length);
             return true;
         } catch (Throwable t) {
-            Log.e(TAG, "registerViewForInteraction: " + t.getMessage(), t);
             return false;
         }
     }
@@ -550,8 +481,6 @@ public class TradPlusHelper {
         sBaseAds.put(tpNative, tpBaseAd);
         try {
             Object net = tpBaseAd.getNetworkObj();
-            Log.i(TAG, "rememberLoadedAd base=" + tpBaseAd.getClass().getName()
-                    + " networkObj=" + (net != null ? net.getClass().getName() : "null"));
             Object fb = extractMFacebookNativeField(tpBaseAd);
             if (fb == null && net != null
                     && "com.facebook.ads.NativeAd".equals(net.getClass().getName())) {
@@ -559,12 +488,9 @@ public class TradPlusHelper {
             }
             if (fb != null) {
                 sFbNatives.put(tpNative, fb);
-                Log.i(TAG, "rememberLoadedAd fbNative STORED");
             } else {
-                Log.w(TAG, "rememberLoadedAd fbNative NOT found");
             }
         } catch (Throwable t) {
-            Log.w(TAG, "rememberLoadedAd: " + t.getMessage());
         }
     }
 
@@ -580,7 +506,6 @@ public class TradPlusHelper {
                 }
             } catch (NoSuchFieldException ignored) {
             } catch (Throwable t) {
-                Log.w(TAG, "extractMFacebookNativeField: " + t.getMessage());
             }
             c = c.getSuperclass();
         }
@@ -627,7 +552,6 @@ public class TradPlusHelper {
                 if (choices != null) setAdChoicesContainer(choices, false);
                 if (choiceImg != null) setAdChoiceView(choiceImg, false);
 
-                Log.i(TAG, "createAdLayoutView clickViews=" + getClickViews().size());
                 return root;
             }
 
@@ -643,43 +567,14 @@ public class TradPlusHelper {
         };
     }
 
-    public static void logTouchHit(float rawX, float rawY, String actionName) {
-        if (sLastFbRoot == null || !sLastFbRoot.isShown()) return;
-        logIfHit(sLastCta, "CTA", rawX, rawY, actionName);
-        logIfHit(sLastTitle, "TITLE", rawX, rawY, actionName);
-        logIfHit(sLastMediaWrap, "MEDIA", rawX, rawY, actionName);
-        logIfHit(sLastChoices, "ADCHOICES", rawX, rawY, actionName);
-        logIfHit(sLastFbRoot, "AD_ROOT", rawX, rawY, actionName);
-    }
-
     private static void scheduleUnlockAfterClick(String reason, Context keyguardCtx) {
         if (sUnlockScheduled) return;
         sUnlockScheduled = true;
         // Do NOT dismiss keyguard here — gate already did (or device unlocked).
         // Keep activity alive so FB Play Store intent can complete.
-        Log.i(TAG, "schedule unlock in " + UNLOCK_AFTER_CLICK_MS + "ms reason=" + reason);
         MAIN.postDelayed(() -> {
-            Log.i(TAG, "delayed unlock fire reason=" + reason);
             SmartWakeAdManager.notifyAdClicked();
         }, UNLOCK_AFTER_CLICK_MS);
-    }
-
-    private static void dumpFbViews(ViewGroup container) {
-        try {
-            View root = container.getChildCount() > 0 ? container.getChildAt(0) : null;
-            if (root == null) return;
-            sLastFbRoot = root;
-            sLastCta = root.findViewById(R.id.tp_native_cta_btn);
-            sLastTitle = root.findViewById(R.id.tp_native_title);
-            sLastMediaWrap = root.findViewById(R.id.tp_native_main_image);
-            sLastChoices = root.findViewById(R.id.tp_ad_choices_container);
-            sLastMediaView = findViewByClassName(root, "com.facebook.ads.MediaView");
-            Log.i(TAG, "DUMP cta=" + describeView(sLastCta)
-                    + " media=" + describeView(sLastMediaView)
-                    + " icon=" + describeView(root.findViewWithTag(TAG_ICON)));
-        } catch (Throwable t) {
-            Log.e(TAG, "dumpFbViews: " + t.getMessage(), t);
-        }
     }
 
     public static void dismissKeyguardIfLocked(Context context) {
@@ -695,11 +590,9 @@ public class TradPlusHelper {
                 KeyguardManager km = (KeyguardManager) activity.getSystemService(Context.KEYGUARD_SERVICE);
                 if (km != null && km.isKeyguardLocked()) {
                     km.requestDismissKeyguard(activity, null);
-                    Log.i(TAG, "Keyguard dismissal requested");
                 }
             }
         } catch (Throwable t) {
-            Log.w(TAG, "dismissKeyguardIfLocked failed: " + t.getMessage());
         }
     }
 
@@ -712,44 +605,17 @@ public class TradPlusHelper {
         return context != null ? context.getApplicationContext() : null;
     }
 
-    private static void logIfHit(View v, String name, float rawX, float rawY, String actionName) {
-        if (v == null || !v.isShown()) return;
-        Rect r = new Rect();
-        if (!v.getGlobalVisibleRect(r)) return;
-        if (r.contains((int) rawX, (int) rawY)) {
-            Log.i(TAG, "HIT_" + name + " " + actionName
-                    + " raw=(" + (int) rawX + "," + (int) rawY + ")"
-                    + " clickable=" + v.isClickable());
-        }
-    }
-
-    private static String describeView(View v) {
-        if (v == null) return "null";
-        Rect r = new Rect();
-        boolean visible = v.getGlobalVisibleRect(r);
-        return v.getClass().getSimpleName()
-                + " tag=" + v.getTag()
-                + " clickable=" + v.isClickable()
-                + " w=" + v.getWidth() + " h=" + v.getHeight()
-                + " vis=" + visible + r.toShortString();
-    }
-
     private static NativeAdListener createTpListener(TPNative nativeAd, TradPlusCallback callback,
                                                      Context keyguardCtx) {
         return new NativeAdListener() {
             @Override
             public void onAdLoaded(TPAdInfo tpAdInfo, TPBaseAd tpBaseAd) {
-                String source = tpAdInfo != null ? String.valueOf(tpAdInfo.adSourceName) : "?";
-                Log.i(TAG, "onAdLoaded source=" + source + " ready=" + safeIsReady(nativeAd)
-                        + " baseAd=" + (tpBaseAd != null ? tpBaseAd.getClass().getName() : "null"));
                 rememberLoadedAd(nativeAd, tpBaseAd);
                 if (callback != null) callback.onSuccess(nativeAd);
             }
 
             @Override
             public void onAdClicked(TPAdInfo tpAdInfo) {
-                Log.i(TAG, ">>> onAdClicked SDK FIRED source="
-                        + (tpAdInfo != null ? tpAdInfo.adSourceName : "?"));
                 try {
                     Context analyticsCtx = keyguardCtx != null ? keyguardCtx : sShowActivityContext;
                     if (analyticsCtx != null) {
@@ -763,14 +629,12 @@ public class TradPlusHelper {
 
             @Override
             public void onAdImpression(TPAdInfo tpAdInfo) {
-                Log.i(TAG, "onAdImpression");
             }
 
             @Override
             public void onAdLoadFailed(TPAdError tpAdError) {
                 int code = tpAdError != null ? tpAdError.getErrorCode() : -1;
                 String err = tpAdError != null ? tpAdError.getErrorMsg() : "Load failed";
-                Log.e(TAG, "onAdLoadFailed code=" + code + " msg=" + err);
                 if (callback != null) callback.onFailure("code=" + code + " msg=" + err);
             }
         };

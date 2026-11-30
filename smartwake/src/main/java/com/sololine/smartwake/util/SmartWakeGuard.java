@@ -4,13 +4,10 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.media.AudioManager;
 import android.telephony.TelephonyManager;
-import android.util.Log;
 
 import java.util.List;
 
 public class SmartWakeGuard {
-
-    private static final String TAG = "SmartWakeGuard";
 
     /**
      * Returns true if SmartWake lockscreen SHOULD BE SKIPPED (e.g. active call, ringing alarm, or VoIP call).
@@ -20,19 +17,16 @@ public class SmartWakeGuard {
 
         // 1. Check Telephony Call State (Phone Call Ringing or Active Offhook)
         if (isTelephonyCallActive(context)) {
-            Log.d(TAG, "GUARD: Telephony call active or ringing. Skipping SmartWake.");
             return true;
         }
 
         // 2. Check AudioManager Mode (Phone Call, Ringtone, or VoIP Call like WhatsApp/Telegram)
         if (isAudioModeInCall(context)) {
-            Log.d(TAG, "GUARD: Audio mode is IN_CALL, IN_COMMUNICATION or RINGTONE. Skipping SmartWake.");
             return true;
         }
 
         // 3. Check Foreground Active Alarm / Timer Activity
         if (isAlarmOrTimerActive(context)) {
-            Log.d(TAG, "GUARD: Active Alarm or Timer activity detected. Skipping SmartWake.");
             return true;
         }
 

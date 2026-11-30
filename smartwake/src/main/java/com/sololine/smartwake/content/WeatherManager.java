@@ -1,7 +1,5 @@
 package com.sololine.smartwake.content;
 
-import android.util.Log;
-
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -11,7 +9,6 @@ import java.net.URL;
 
 public class WeatherManager {
 
-    private static final String TAG = "WeatherManager";
     private static final String OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast?latitude=19.0760&longitude=72.8777&current_weather=true";
 
     public interface WeatherCallback {
@@ -45,14 +42,12 @@ public class WeatherManager {
                         String condition = parseWeatherCode(weatherCode);
                         String tempStr = Math.round(temp) + "°C";
 
-                        Log.d(TAG, "Weather fetched: " + tempStr + ", " + condition);
                         if (callback != null) {
                             callback.onWeatherFetched(tempStr, condition);
                         }
                     }
                 }
             } catch (Exception e) {
-                Log.w(TAG, "Weather fetch error: " + e.getMessage());
             }
         }).start();
     }

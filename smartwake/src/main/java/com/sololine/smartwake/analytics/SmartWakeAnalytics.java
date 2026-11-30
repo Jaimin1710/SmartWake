@@ -2,13 +2,10 @@ package com.sololine.smartwake.analytics;
 
 import android.content.Context;
 import android.os.Bundle;
-import android.util.Log;
 
 import java.lang.reflect.Method;
 
 public class SmartWakeAnalytics {
-
-    private static final String TAG = "SmartWakeAnalytics";
 
     // Dynamic Display Mode Show Events
     public static final String EVENT_SHOW = "smartwake_show";
@@ -30,10 +27,8 @@ public class SmartWakeAnalytics {
             if (analyticsObj != null) {
                 Method logEventMethod = firebaseAnalyticsClass.getMethod("logEvent", String.class, Bundle.class);
                 logEventMethod.invoke(analyticsObj, eventName, params != null ? params : new Bundle());
-                Log.d(TAG, "Logged Firebase event: " + eventName + " params: " + (params != null ? params.toString() : "{}"));
             }
         } catch (Throwable e) {
-            Log.d(TAG, "Firebase Analytics not present or error logging event: " + eventName);
         }
     }
 

@@ -5,7 +5,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.Log;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -15,7 +14,6 @@ import java.net.URL;
 
 public class WallpaperCacheManager {
 
-    private static final String TAG = "SmartWakeWallpaper";
     private static final String CACHE_DIR_NAME = "smartwake_wallpapers";
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -118,7 +116,6 @@ public class WallpaperCacheManager {
                 }
             }
         } catch (Throwable e) {
-            Log.w(TAG, "Failed downloading wallpaper: " + urlString + " - " + e.getMessage());
         }
 
         return null;

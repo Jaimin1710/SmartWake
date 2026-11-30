@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
-import android.util.Log;
 
 import com.sololine.smartwake.model.SmartWakeRemoteModel;
 import com.sololine.smartwake.net.SmartWakeApiClient;
@@ -17,14 +16,12 @@ import com.sololine.smartwake.worker.SmartWakeSyncManager;
 
 public class SmartWake {
 
-    public static final String TAG = "SmartWake";
     private static SmartWakeListener globalListener;
 
     /**
      * Quick initialization of SmartWake SDK with Server API URL for 20+ Apps.
      */
     public static void init(Context context, String apiUrl) {
-        Log.d(TAG, "INIT called with apiUrl: " + apiUrl);
         new Builder(context).setApiUrl(apiUrl).start();
     }
 
@@ -32,7 +29,6 @@ public class SmartWake {
      * Quick initialization of SmartWake SDK with default settings.
      */
     public static void init(Context context) {
-        Log.d(TAG, "INIT called with default settings.");
         new Builder(context).start();
     }
 
@@ -59,9 +55,7 @@ public class SmartWake {
             } else {
                 appContext.startService(serviceIntent);
             }
-            Log.d(TAG, "START: SmartWake background service launched successfully.");
         } catch (Exception e) {
-            Log.e(TAG, "START ERROR: Failed to start SmartWake service", e);
         }
     }
 
@@ -77,9 +71,7 @@ public class SmartWake {
         Intent serviceIntent = new Intent(appContext, SmartWakeService.class);
         try {
             appContext.stopService(serviceIntent);
-            Log.d(TAG, "STOP: SmartWake background service stopped.");
         } catch (Exception e) {
-            Log.e(TAG, "STOP ERROR: Failed to stop SmartWake service", e);
         }
     }
 
@@ -98,7 +90,6 @@ public class SmartWake {
         if (context == null) return;
 
         if (com.sololine.smartwake.util.SmartWakeGuard.shouldSkipSmartWake(context)) {
-            Log.d(TAG, "LAUNCH LOCKSCREEN: Call, VoIP, or Alarm active. Skipping launch.");
             return;
         }
 
@@ -108,14 +99,12 @@ public class SmartWake {
             if (json != null && !json.trim().isEmpty()) {
                 SmartWakeRemoteModel model = SmartWakeApiClient.parseConfigJson(json);
                 if (model != null && !model.showLockscreen) {
-                    Log.d(TAG, "LAUNCH LOCKSCREEN: skipped (show_lockscreen=false)");
                     return;
                 }
             }
         } catch (Throwable ignored) {
         }
 
-        Log.d(TAG, "LAUNCH LOCKSCREEN: Triggering SmartWakeActivity...");
         Context appContext = context.getApplicationContext();
 
         try {
@@ -126,9 +115,7 @@ public class SmartWake {
                     | Intent.FLAG_ACTIVITY_NO_HISTORY
                     | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
             appContext.startActivity(intent);
-            Log.d(TAG, "LAUNCH LOCKSCREEN: Single startActivity executed.");
         } catch (Exception e) {
-            Log.e(TAG, "LAUNCH LOCKSCREEN ERROR: Failed to launch SmartWakeActivity", e);
         }
     }
 
@@ -136,7 +123,6 @@ public class SmartWake {
      * Manually triggers and shows the SmartWake lock screen activity immediately.
      */
     public static void showNow(Context context) {
-        Log.d(TAG, "SHOW NOW called.");
         launchLockScreen(context);
     }
 
@@ -240,7 +226,6 @@ public class SmartWake {
          * Saves configuration, fetches initial server config, and starts WorkManager background sync.
          */
         public void start() {
-            Log.d(TAG, "BUILDER START called. ApiUrl: " + apiUrl);
             if (apiUrl != null && !apiUrl.trim().isEmpty()) {
                 SmartWakeConfig.setApiUrl(context, apiUrl);
 
@@ -250,7 +235,6 @@ public class SmartWake {
 
                 if (SmartWakeConfig.shouldFetchApi(context, intervalMinutes)) {
                     new Thread(() -> {
-                        Log.d(TAG, "BUILDER THREAD: Fetching initial config from " + apiUrl);
                         SmartWakeRemoteModel model = SmartWakeApiClient.fetchConfigSync(context, apiUrl);
                         if (model != null) {
                             SmartWakeSyncManager.schedulePeriodicSync(context, model.workerTimeHours);
@@ -258,7 +242,6 @@ public class SmartWake {
                         }
                     }).start();
                 } else {
-                    Log.d(TAG, "BUILDER: Skipping initial API fetch. Interval (" + intervalMinutes + " minutes) not elapsed.");
                     SmartWakeSyncManager.schedulePeriodicSync(context, intervalMinutes);
                     com.sololine.smartwake.ads.SmartWakeAdManager.preloadAds(context, cachedModel);
                 }

@@ -2,7 +2,6 @@ package com.sololine.smartwake.net;
 
 import android.content.Context;
 import android.util.Base64;
-import android.util.Log;
 
 import com.sololine.smartwake.SmartWakeConfig;
 import com.sololine.smartwake.model.SmartWakeRemoteModel;
@@ -17,12 +16,8 @@ import java.net.URL;
 
 public class SmartWakeApiClient {
 
-    private static final String TAG = "SmartWake";
-
     public static SmartWakeRemoteModel fetchConfigSync(Context context, String apiUrl) {
-        Log.d(TAG, "API CLIENT fetchConfigSync called. URL: " + apiUrl);
         if (apiUrl == null || apiUrl.trim().isEmpty()) {
-            Log.d(TAG, "API CLIENT: URL is empty. Returning cached config.");
             return parseConfigJson(SmartWakeConfig.getLastConfigJson(context));
         }
 
@@ -35,7 +30,6 @@ public class SmartWakeApiClient {
             conn.setReadTimeout(10000);
 
             int responseCode = conn.getResponseCode();
-            Log.d(TAG, "API CLIENT HTTP response code: " + responseCode);
 
             if (responseCode == HttpURLConnection.HTTP_OK) {
                 BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream()));
@@ -59,14 +53,12 @@ public class SmartWakeApiClient {
                 } catch (Exception ignored) {
                 }
 
-                Log.d(TAG, "API CLIENT decoded JSON: " + jsonText);
                 SmartWakeConfig.setLastConfigJson(context, jsonText);
                 SmartWakeConfig.setLastApiFetchTime(context, System.currentTimeMillis());
 
                 return parseConfigJson(jsonText);
             }
         } catch (Exception e) {
-            Log.e(TAG, "API CLIENT ERROR: " + e.getMessage(), e);
         }
 
         // Offline fallback: parse cached config
@@ -161,12 +153,7 @@ public class SmartWakeApiClient {
                 }
             }
 
-            Log.d(TAG, "API CLIENT parseConfigJson DONE: displayMode=" + model.displayMode
-                    + ", showLockscreen=" + model.showLockscreen
-                    + ", showDialog=" + model.showDialog
-                    + ", customAdsCount=" + model.customNativeList.size());
         } catch (Exception e) {
-            Log.e(TAG, "API CLIENT ERROR parsing JSON: " + e.getMessage());
         }
 
         return model;

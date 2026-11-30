@@ -7,7 +7,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.Log;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
@@ -30,7 +29,6 @@ import com.sololine.smartwake.net.SmartWakeApiClient;
  */
 public class SmartWakeUnlockDialogActivity extends Activity {
 
-    private static final String TAG = "SmartWake";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final int MAX_AD_ATTEMPTS = 6;
     private static final long AD_RETRY_MS = 700;
@@ -49,16 +47,13 @@ public class SmartWakeUnlockDialogActivity extends Activity {
         try {
             String json = SmartWakeConfig.getLastConfigJson(context);
             if (json == null || json.trim().isEmpty()) {
-                Log.w(TAG, "UnlockDialog skip — no cached config yet (wait for API sync)");
                 return;
             }
             SmartWakeRemoteModel model = SmartWakeApiClient.parseConfigJson(json);
             if (model == null || !model.showDialog) {
-                Log.d(TAG, "UnlockDialog skip showdialog=false");
                 return;
             }
             if (!model.showAd) {
-                Log.d(TAG, "UnlockDialog skip show_ad=false");
                 return;
             }
 
@@ -73,14 +68,9 @@ public class SmartWakeUnlockDialogActivity extends Activity {
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP
                     | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
             app.startActivity(intent);
-            Log.d(TAG, "UnlockDialog launched showdialog=true show_lockscreen="
-                    + model.showLockscreen
-                    + " cachedAd=" + SmartWakeAdManager.hasCachedNetworkAd()
-                    + " loading=" + SmartWakeAdManager.isAdsLoading());
             MAIN.postDelayed(() -> sLaunching = false, 2000);
         } catch (Throwable t) {
             sLaunching = false;
-            Log.e(TAG, "UnlockDialog launch failed: " + t.getMessage(), t);
         }
     }
 
@@ -117,11 +107,6 @@ public class SmartWakeUnlockDialogActivity extends Activity {
 
         String json = SmartWakeConfig.getLastConfigJson(this);
         wakeModel = SmartWakeApiClient.parseConfigJson(json);
-        Log.d(TAG, "UnlockDialog onCreate showdialog="
-                + (wakeModel != null && wakeModel.showDialog)
-                + " show_lockscreen=" + (wakeModel != null && wakeModel.showLockscreen)
-                + " cachedAd=" + SmartWakeAdManager.hasCachedNetworkAd()
-                + " loading=" + SmartWakeAdManager.isAdsLoading());
 
         loadAdIntoSheet();
     }
@@ -174,15 +159,11 @@ public class SmartWakeUnlockDialogActivity extends Activity {
         }
 
         adAttempts++;
-        Log.d(TAG, "UnlockDialog ad attempt " + adAttempts + "/" + MAX_AD_ATTEMPTS
-                + " cached=" + SmartWakeAdManager.hasCachedNetworkAd()
-                + " loading=" + SmartWakeAdManager.isAdsLoading());
 
         adContainer.setVisibility(View.VISIBLE);
         SmartWakeAdManager.showCachedAdOnly(this, adContainer, wakeModel, new SmartWakeAdManager.AdLoadCallback() {
             @Override
             public void onAdLoaded(View adView) {
-                Log.d(TAG, "UnlockDialog ad loaded → show dialog");
                 if (adContainer != null) adContainer.setVisibility(View.VISIBLE);
                 revealDialog();
             }
@@ -195,7 +176,6 @@ public class SmartWakeUnlockDialogActivity extends Activity {
                         || SmartWakeAdManager.hasCachedNetworkAd()
                         || adAttempts < 4);
                 if (canRetry && !isFinishing()) {
-                    Log.w(TAG, "UnlockDialog ad miss — retry in " + AD_RETRY_MS + "ms");
                     SmartWakeAdManager.preloadAds(getApplicationContext(), wakeModel);
                     MAIN.postDelayed(() -> {
                         if (!isFinishing() && !dialogVisible) {
@@ -204,13 +184,11 @@ public class SmartWakeUnlockDialogActivity extends Activity {
                     }, AD_RETRY_MS);
                     return;
                 }
-                Log.w(TAG, "UnlockDialog ad failed after " + adAttempts + " attempts → no dialog");
                 finishSilently();
             }
 
             @Override
             public void onAdClicked() {
-                Log.d(TAG, "UnlockDialog ad clicked → close");
                 SmartWakeAnalytics.logEvent(SmartWakeUnlockDialogActivity.this,
                         SmartWakeAnalytics.EVENT_AD_CLICK, null);
                 MAIN.postDelayed(() -> closeWithAnimation(), 400);

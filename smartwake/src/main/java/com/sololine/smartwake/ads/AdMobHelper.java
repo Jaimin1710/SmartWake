@@ -2,7 +2,6 @@ package com.sololine.smartwake.ads;
 
 import android.content.Context;
 import android.graphics.Rect;
-import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -27,15 +26,12 @@ import com.google.android.gms.ads.nativead.NativeAdView;
 import com.sololine.smartwake.R;
 
 /**
- * Filter: adb logcat -s SmartWake_ADMOB
- *
  * After setNativeAd, GMA inserts a full-size FrameLayout on top of NativeAdView.
  * AdChoices inside RelativeLayout ends up under that overlay (invisible (i)).
  * Fix: re-parent AdChoicesView as the LAST direct child of NativeAdView.
  */
 public class AdMobHelper {
 
-    public static final String TAG = "SmartWake_ADMOB";
     private static boolean initialized = false;
 
     public interface AdMobCallback {
@@ -63,15 +59,12 @@ public class AdMobHelper {
 
             AdLoader adLoader = new AdLoader.Builder(context, adUnitId)
                     .forNativeAd(nativeAd -> {
-                        Log.i(TAG, "LOADED bigNative=" + bigNative
-                                + " hasMedia=" + (nativeAd.getMediaContent() != null));
                         if (callback != null) callback.onSuccess(nativeAd);
                     })
                     .withNativeAdOptions(options)
                     .withAdListener(new AdListener() {
                         @Override
                         public void onAdClicked() {
-                            Log.i(TAG, ">>> onAdClicked → unlock");
                             SmartWakeAdManager.notifyAdClicked();
                             if (callback != null) callback.onAdClicked();
                         }
@@ -79,7 +72,6 @@ public class AdMobHelper {
                         @Override
                         public void onAdFailedToLoad(LoadAdError loadAdError) {
                             String err = loadAdError != null ? loadAdError.getMessage() : "Unknown";
-                            Log.e(TAG, "onAdFailedToLoad: " + err);
                             if (callback != null) callback.onFailure(err);
                         }
                     })
@@ -87,7 +79,6 @@ public class AdMobHelper {
 
             adLoader.loadAd(new AdRequest.Builder().build());
         } catch (Throwable t) {
-            Log.e(TAG, "load ERROR: " + t.getMessage(), t);
             if (callback != null) callback.onFailure(t.getMessage());
         }
     }
@@ -115,11 +106,6 @@ public class AdMobHelper {
             TextView ctaBtn = nativeAdView.findViewById(R.id.smartwake_ad_cta);
             AdChoicesView adChoicesView = nativeAdView.findViewById(R.id.smartwake_ad_choices);
             MediaView mediaView = nativeAdView.findViewById(R.id.smartwake_ad_media);
-
-            Log.i(TAG, "RENDER bigNative=" + bigNative
-                    + " adChoicesView=" + (adChoicesView != null)
-                    + " mediaView=" + (mediaView != null)
-                    + " layout=" + (bigNative ? "admob_native" : "admob_small"));
 
             if (bigNative && mediaView != null) {
                 if (nativeAd.getMediaContent() != null) {
@@ -171,10 +157,8 @@ public class AdMobHelper {
             }
             adChoicesView.setVisibility(View.VISIBLE);
             nativeAdView.setAdChoicesView(adChoicesView);
-            Log.i(TAG, "setAdChoicesView OK (before setNativeAd)");
 
             nativeAdView.setNativeAd(nativeAd);
-            Log.i(TAG, "setNativeAd done");
 
             // GMA overlay FrameLayout is added on top — keep re-asserting AdChoices as last child
             bringAdChoicesAboveOverlay(nativeAdView);
@@ -190,7 +174,6 @@ public class AdMobHelper {
 
             return nativeAdView;
         } catch (Throwable t) {
-            Log.e(TAG, "render ERROR: " + t.getMessage(), t);
             return null;
         }
     }
@@ -235,10 +218,7 @@ public class AdMobHelper {
                 }
             }
             nativeAdView.invalidate();
-            Log.i(TAG, "AdChoices brought above overlay index=" + indexInParent(adChoices)
-                    + " childCount=" + adChoices.getChildCount());
         } catch (Throwable t) {
-            Log.e(TAG, "bringAdChoicesAboveOverlay: " + t.getMessage(), t);
         }
     }
 
@@ -256,37 +236,22 @@ public class AdMobHelper {
 
     private static void dumpAdChoices(NativeAdView nativeAdView, AdChoicesView adChoicesView, String when) {
         try {
-            Log.i(TAG, "======== ADCHOICES DUMP @" + when + " ========");
-            Log.i(TAG, "nativeAdView " + describe(nativeAdView)
-                    + " childCount=" + nativeAdView.getChildCount());
             for (int i = 0; i < nativeAdView.getChildCount(); i++) {
                 View c = nativeAdView.getChildAt(i);
-                Log.i(TAG, " nativeChild[" + i + "] " + describe(c)
-                        + " class=" + c.getClass().getName()
-                        + (c == adChoicesView ? " <<ADCHOICES" : ""));
                 if (c instanceof ViewGroup && c.getClass().getSimpleName().contains("Frame")) {
                     ViewGroup g = (ViewGroup) c;
                     for (int j = 0; j < Math.min(g.getChildCount(), 6); j++) {
-                        Log.i(TAG, "   frameChild[" + j + "] " + describe(g.getChildAt(j))
-                                + " " + g.getChildAt(j).getClass().getName());
                     }
                 }
             }
             if (adChoicesView != null) {
-                Log.i(TAG, "adChoices " + describe(adChoicesView)
-                        + " childCount=" + adChoicesView.getChildCount()
-                        + " index=" + indexInParent(adChoicesView));
                 if (adChoicesView.getChildCount() > 0) {
                     for (int i = 0; i < adChoicesView.getChildCount(); i++) {
-                        Log.i(TAG, "  choicesChild[" + i + "] " + describe(adChoicesView.getChildAt(i)));
                     }
                 }
             } else {
-                Log.w(TAG, "adChoices=null");
             }
-            Log.i(TAG, "======== ADCHOICES END ========");
         } catch (Throwable t) {
-            Log.e(TAG, "dumpAdChoices: " + t.getMessage(), t);
         }
     }
 

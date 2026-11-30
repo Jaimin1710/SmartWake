@@ -17,7 +17,6 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.provider.MediaStore;
-import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -34,7 +33,6 @@ import com.sololine.smartwake.SmartWake;
 import com.sololine.smartwake.SmartWakeConfig;
 import com.sololine.smartwake.SmartWakeListener;
 import com.sololine.smartwake.ads.SmartWakeAdManager;
-import com.sololine.smartwake.ads.TradPlusHelper;
 import com.sololine.smartwake.analytics.SmartWakeAnalytics;
 import com.sololine.smartwake.model.SmartWakeRemoteModel;
 import com.sololine.smartwake.net.SmartWakeApiClient;
@@ -48,8 +46,6 @@ import java.util.List;
  * Next ad is preloaded on unlock/dismiss, not during the wake paint path.
  */
 public class SmartWakeActivity extends Activity {
-
-    private static final String TAG = "SmartWake";
 
     private ObjectAnimator bounceAnimator;
     private BroadcastReceiver unlockReceiver;
@@ -76,7 +72,6 @@ public class SmartWakeActivity extends Activity {
         overridePendingTransition(0, 0);
 
         if (com.sololine.smartwake.util.SmartWakeGuard.shouldSkipSmartWake(this)) {
-            Log.d(TAG, "ACTIVITY: Active call, VoIP call, or Alarm detected. Closing immediately.");
             finish();
             return;
         }
@@ -92,10 +87,6 @@ public class SmartWakeActivity extends Activity {
         } else {
             wakeModel = new SmartWakeRemoteModel();
         }
-
-        Log.d(TAG, "ACTIVITY onCreate INSTANT. displayMode=" + wakeModel.displayMode
-                + ", showAd=" + wakeModel.showAd
-                + ", hasCachedNetworkAd=" + SmartWakeAdManager.hasCachedNetworkAd());
 
         setupInstantWakeUI(wakeModel);
 
@@ -221,7 +212,6 @@ public class SmartWakeActivity extends Activity {
                 public void onAdClicked() {
                     SmartWakeAnalytics.logEvent(SmartWakeActivity.this, SmartWakeAnalytics.EVENT_AD_CLICK, null);
                     String adType = SmartWakeAdManager.getActiveAdType();
-                    Log.d(TAG, "AD CLICK → unlock path type=" + adType);
                     dismissFromAdClick = true;
                     if ("facebook".equals(adType)) {
                         // Keep activity alive so Play Store can open after keyguard dismiss
@@ -300,7 +290,6 @@ public class SmartWakeActivity extends Activity {
                         float deltaX = event.getRawX() - startX;
                         float deltaY = event.getRawY() - startY;
                         if (Math.abs(deltaY) > Math.abs(deltaX) && deltaY < -SWIPE_THRESHOLD) {
-                            Log.d(TAG, "GESTURE: Swipe-Up on " + v.getClass().getSimpleName());
                             onLockScreenDismissed();
                             return true;
                         }
@@ -338,7 +327,6 @@ public class SmartWakeActivity extends Activity {
                 try {
                     KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
                     if (km != null && !km.isKeyguardLocked()) {
-                        Log.d(TAG, "FaceUnlock or Fingerprint unlocked device! Dismissing SmartWake Activity immediately.");
                         onLockScreenDismissed();
                         return;
                     }
@@ -357,10 +345,8 @@ public class SmartWakeActivity extends Activity {
     private void scheduleFinishAfterFbClick() {
         if (fbClickFinishPending || isFinishing()) return;
         fbClickFinishPending = true;
-        Log.d(TAG, "FB click → defer finish (wait for Play Store / 3s safety)");
         keyguardHandler.postDelayed(() -> {
             if (!isFinishing()) {
-                Log.d(TAG, "FB click safety timeout → dismiss lockscreen");
                 onLockScreenDismissed();
             }
         }, 3000);
@@ -371,7 +357,6 @@ public class SmartWakeActivity extends Activity {
         super.onPause();
         // Play Store / browser likely opened after FB click — finish shortly
         if (fbClickFinishPending && !isFinishing()) {
-            Log.d(TAG, "FB click onPause → dismiss lockscreen (destination opened)");
             keyguardHandler.postDelayed(() -> {
                 if (!isFinishing()) onLockScreenDismissed();
             }, 200);
@@ -382,7 +367,6 @@ public class SmartWakeActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (com.sololine.smartwake.util.SmartWakeGuard.shouldSkipSmartWake(this)) {
-            Log.d(TAG, "ACTIVITY onResume: Active call, VoIP call, or Alarm detected. Closing immediately.");
             finish();
             return;
         }
@@ -406,7 +390,6 @@ public class SmartWakeActivity extends Activity {
         try {
             KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
             if (km != null && !km.isKeyguardLocked()) {
-                Log.d(TAG, "Instant check: Keyguard unlocked! Closing Activity.");
                 onLockScreenDismissed();
             }
         } catch (Exception ignored) {
@@ -462,7 +445,6 @@ public class SmartWakeActivity extends Activity {
                 }
             }
         } catch (Exception e) {
-            Log.e(TAG, "Error toggling flashlight: " + e.getMessage());
         }
     }
 
@@ -522,7 +504,6 @@ public class SmartWakeActivity extends Activity {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
-                    Log.d(TAG, "Phone unlocked by user (ACTION_USER_PRESENT). Dismissing Activity.");
                     onLockScreenDismissed();
                 }
             }
@@ -558,11 +539,9 @@ public class SmartWakeActivity extends Activity {
                 }
             }
             if (model != null) {
-                Log.d(TAG, "ACTIVITY: Unlock/dismiss — preloading next ad in background.");
                 SmartWakeAdManager.preloadAds(getApplicationContext(), model);
             }
         } catch (Exception e) {
-            Log.w(TAG, "ACTIVITY: preload on unlock failed: " + e.getMessage());
         }
     }
 
@@ -571,10 +550,6 @@ public class SmartWakeActivity extends Activity {
         int action = ev.getActionMasked();
         float rawX = ev.getRawX();
         float rawY = ev.getRawY();
-
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
-            TradPlusHelper.logTouchHit(rawX, rawY, action == MotionEvent.ACTION_DOWN ? "DOWN" : "UP");
-        }
 
         // Swipe-up unlock outside the ad (ad taps must still reach Facebook)
         View adContainer = findViewById(R.id.smartwake_ad_container);
@@ -587,7 +562,6 @@ public class SmartWakeActivity extends Activity {
             float dx = rawX - swipeStartX;
             float dy = rawY - swipeStartY;
             if (Math.abs(dy) > Math.abs(dx) && dy < -SWIPE_UP_THRESHOLD) {
-                Log.d(TAG, "GESTURE: Swipe-Up outside ad → unlock");
                 onLockScreenDismissed();
                 return true;
             }
@@ -619,7 +593,6 @@ public class SmartWakeActivity extends Activity {
             try {
                 SmartWakeUnlockDialogActivity.launchIfEnabled(getApplicationContext());
             } catch (Throwable t) {
-                Log.w(TAG, "UnlockDialog launch error: " + t.getMessage());
             }
         }
 

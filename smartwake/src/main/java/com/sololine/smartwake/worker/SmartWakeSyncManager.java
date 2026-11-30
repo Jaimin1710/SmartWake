@@ -1,7 +1,6 @@
 package com.sololine.smartwake.worker;
 
 import android.content.Context;
-import android.util.Log;
 
 import androidx.work.Constraints;
 import androidx.work.ExistingPeriodicWorkPolicy;
@@ -13,7 +12,6 @@ import java.util.concurrent.TimeUnit;
 
 public class SmartWakeSyncManager {
 
-    private static final String TAG = "SmartWakeSyncManager";
     private static final String UNIQUE_WORK_NAME = "smartwake_background_sync_work";
 
     /**
@@ -44,9 +42,7 @@ public class SmartWakeSyncManager {
                     syncWorkRequest
             );
 
-            Log.d(TAG, "Scheduled background sync every " + minutes + " minute(s).");
         } catch (Exception e) {
-            Log.e(TAG, "Error scheduling WorkManager sync: " + e.getMessage());
         }
     }
 }

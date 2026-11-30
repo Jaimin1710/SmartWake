@@ -4,7 +4,6 @@ import android.app.KeyguardManager;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.Log;
 
 import com.sololine.smartwake.ads.SmartWakeAdManager;
 import com.sololine.smartwake.model.SmartWakeRemoteModel;
@@ -17,7 +16,6 @@ import com.sololine.smartwake.util.SmartWakeGuard;
  */
 public final class UnlockDialogTrigger {
 
-    private static final String TAG = "SmartWake";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final long POLL_MS = 350;
     private static final long MAX_WAIT_MS = 90_000;
@@ -39,14 +37,11 @@ public final class UnlockDialogTrigger {
         sWatchStartedAt = System.currentTimeMillis();
         SmartWakeAdManager.preloadAds(app, model);
 
-        Log.d(TAG, "UnlockDialogTrigger: watching for unlock (USER_PRESENT may be missing on OEM)");
-
         sWatchRunnable = new Runnable() {
             @Override
             public void run() {
                 if (sFiredThisScreenOn) return;
                 if (System.currentTimeMillis() - sWatchStartedAt > MAX_WAIT_MS) {
-                    Log.d(TAG, "UnlockDialogTrigger: stop watch (timeout)");
                     sWatchRunnable = null;
                     return;
                 }
@@ -57,7 +52,6 @@ public final class UnlockDialogTrigger {
                 if (isDeviceUnlocked(app)) {
                     sFiredThisScreenOn = true;
                     sWatchRunnable = null;
-                    Log.d(TAG, "UnlockDialogTrigger: device unlocked → launch dialog");
                     // Small delay so launcher/home is ready; ads already cached
                     MAIN.postDelayed(() -> SmartWakeUnlockDialogActivity.launchIfEnabled(app), 400);
                     return;
@@ -74,17 +68,14 @@ public final class UnlockDialogTrigger {
             return;
         }
         if (sFiredThisScreenOn) {
-            Log.d(TAG, "UnlockDialogTrigger: USER_PRESENT ignored (already fired)");
             return;
         }
         sFiredThisScreenOn = true;
         cancelWatch();
         final Context app = context.getApplicationContext();
         if (SmartWakeGuard.shouldSkipSmartWake(app)) {
-            Log.d(TAG, "UnlockDialogTrigger: USER_PRESENT skip (call/alarm)");
             return;
         }
-        Log.d(TAG, "UnlockDialogTrigger: USER_PRESENT → launch dialog");
         SmartWakeAdManager.preloadAds(app, model);
         MAIN.postDelayed(() -> SmartWakeUnlockDialogActivity.launchIfEnabled(app), 400);
     }
