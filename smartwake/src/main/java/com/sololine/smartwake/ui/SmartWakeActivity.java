@@ -541,6 +541,10 @@ public class SmartWakeActivity extends Activity {
             swipeStartX = rawX;
             swipeStartY = rawY;
             swipeTrackingOutsideAd = !isRawInsideView(adContainer, rawX, rawY);
+            // Preemptively dismiss keyguard on ad DOWN so FB can open Play Store on UP
+            if (!swipeTrackingOutsideAd) {
+                TradPlusHelper.dismissKeyguardIfLocked(this);
+            }
         } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
                 && swipeTrackingOutsideAd) {
             float dx = rawX - swipeStartX;

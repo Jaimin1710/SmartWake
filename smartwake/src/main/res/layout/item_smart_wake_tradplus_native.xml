@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  TradPlus/Facebook official ID structure (from tp_native_ad_list_item).
-  Missing tp_native_main_image wrapper breaks FB click registration.
+  Mirrors TradPlus official tp_native_ad_list_item IDs.
+  Tags tp_icon / tp_adchoices required by FacebookNativeAd.registerClickView.
+  CTA must be Button (official) — TextView breaks some FB click registration paths.
 -->
 <RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/native_outer_view"
@@ -11,7 +12,6 @@
     android:clipChildren="false"
     android:clipToPadding="false">
 
-    <!-- Media container — REQUIRED by TradPlus/FB for MediaView + clicks -->
     <RelativeLayout
         android:id="@+id/tp_native_main_image"
         android:layout_width="match_parent"
@@ -29,7 +29,6 @@
             android:scaleType="centerCrop" />
     </RelativeLayout>
 
-    <!-- AdChoices overlay row (top-right of media) -->
     <LinearLayout
         android:id="@+id/tp_layout_ad"
         android:layout_width="wrap_content"
@@ -63,7 +62,6 @@
         android:layout_below="@id/tp_native_main_image"
         android:paddingBottom="10dp">
 
-        <!-- tag tp_icon REQUIRED — FacebookNativeAd.registerViewForInteraction -->
         <ImageView
             android:id="@+id/tp_native_icon_image"
             android:tag="tp_icon"
@@ -102,8 +100,7 @@
             android:textColor="@color/smartwake_text_primary"
             android:textSize="12sp" />
 
-        <!-- TextView (not Button) — FB registerViewForInteraction is more reliable -->
-        <TextView
+        <Button
             android:id="@+id/tp_native_cta_btn"
             android:layout_width="match_parent"
             android:layout_height="44dp"

@@ -143,8 +143,8 @@ public class SmartWakeAdManager {
 
                     @Override
                     public void onAdClicked() {
+                        // Unlock is delayed inside TradPlusHelper (Play Store intent needs time)
                         SmartWakeAnalytics.logAdClick(appContext, "facebook");
-                        notifyAdClicked();
                     }
                 });
             } else {
@@ -373,8 +373,8 @@ public class SmartWakeAdManager {
 
             @Override
             public void onAdClicked() {
+                // Unlock is delayed inside TradPlusHelper (Play Store intent needs time)
                 SmartWakeAnalytics.logAdClick(context, "facebook");
-                notifyAdClicked();
             }
         });
 
