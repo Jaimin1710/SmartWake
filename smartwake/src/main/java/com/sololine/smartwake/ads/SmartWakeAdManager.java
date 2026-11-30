@@ -44,6 +44,10 @@ public class SmartWakeAdManager {
         void onAdClicked();
     }
 
+    public static String getActiveAdType() {
+        return activeAdType != null ? activeAdType : "unknown";
+    }
+
     public static void notifyAdClicked() {
         Runnable unlock = () -> {
             if (activeAdCallback != null) {

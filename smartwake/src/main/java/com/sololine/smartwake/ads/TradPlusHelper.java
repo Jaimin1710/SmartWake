@@ -8,7 +8,9 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
+import android.view.MotionEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -36,11 +38,10 @@ import java.util.WeakHashMap;
  * Facebook/TradPlus native ads on lockscreen.
  * Filter: adb logcat -s SmartWake_FB
  *
- * Click path: TPNativeAdRender marks CTA clickable → after layout, re-bind LIVE
- * MediaView via Facebook registerViewForInteraction / TradPlus registerClickView.
- * Unlock is delayed so Play Store intent can start before Activity finishes.
- * Do NOT setOnClickListener on CTA (destroys FB click registration).
- * Do NOT setAdListener on Facebook NativeAd (destructive).
+ * Lockscreen click: if keyguard is locked, FB's Play Store intent fails.
+ * We gate touches — dismiss keyguard first, then performClick() so FB opens
+ * the destination after unlock. Do NOT setOnClickListener on CTA.
+ * Do NOT call NativeAd.unregisterView() (destroys click-through URL).
  */
 public class TradPlusHelper {
 
@@ -48,7 +49,8 @@ public class TradPlusHelper {
     private static final String TAG_ICON = "tp_icon";
     private static final String TAG_ADCHOICES = "tp_adchoices";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final long UNLOCK_AFTER_CLICK_MS = 800;
+    /** Keep activity alive so Play Store intent can start after unlock. */
+    private static final long UNLOCK_AFTER_CLICK_MS = 2500;
 
     private static final WeakHashMap<TPNative, TPBaseAd> sBaseAds = new WeakHashMap<>();
     private static final WeakHashMap<TPNative, Object> sFbNatives = new WeakHashMap<>();
@@ -60,6 +62,8 @@ public class TradPlusHelper {
     private static View sLastChoices;
     private static View sLastMediaView;
     private static volatile boolean sUnlockScheduled;
+    private static volatile boolean sBindDone;
+    private static volatile boolean sClickReplayInFlight;
     private static Context sShowActivityContext;
 
     public interface TradPlusCallback {
@@ -102,6 +106,8 @@ public class TradPlusHelper {
 
         try {
             sUnlockScheduled = false;
+            sBindDone = false;
+            sClickReplayInFlight = false;
             sShowActivityContext = resolveActivityContext(container.getContext());
             if (!(sShowActivityContext instanceof Activity)) {
                 sShowActivityContext = resolveActivityContext(context);
@@ -113,8 +119,7 @@ public class TradPlusHelper {
                 @Override public void onFailure(String reason) { }
                 @Override
                 public void onAdClicked() {
-                    // Analytics already logged by AdManager load callback if still wired;
-                    // unlock is scheduled inside createTpListener.
+                    // Unlock is scheduled inside createTpListener.
                 }
             }, sShowActivityContext));
 
@@ -149,12 +154,13 @@ public class TradPlusHelper {
                     Log.i(TAG, "onGlobalLayout w=" + container.getWidth() + " h=" + container.getHeight());
                     dumpFbViews(container);
                     forceFacebookClickBind(container, nativeAd);
+                    installLockscreenClickGate(container);
                 }
             });
-            // Also post as backup if layout already sized
             container.post(() -> {
                 if (container.getWidth() > 0 && container.getHeight() > 0) {
                     forceFacebookClickBind(container, nativeAd);
+                    installLockscreenClickGate(container);
                 }
             });
             return true;
@@ -164,7 +170,149 @@ public class TradPlusHelper {
         }
     }
 
+    /**
+     * While keyguard is locked, FB startActivity(Play Store) fails silently.
+     * Consume the tap, dismiss keyguard, then performClick() so FB opens the URL unlocked.
+     * Never setOnClickListener — that would replace FB's registered click handler.
+     */
+    private static void installLockscreenClickGate(ViewGroup container) {
+        try {
+            View root = container.getChildCount() > 0 ? container.getChildAt(0) : null;
+            if (root == null) return;
+
+            View[] targets = new View[]{
+                    root.findViewById(R.id.tp_native_cta_btn),
+                    root.findViewById(R.id.tp_native_title),
+                    root.findViewById(R.id.tp_native_text),
+                    root.findViewById(R.id.tp_native_icon_image),
+                    root.findViewById(R.id.tp_native_main_image),
+                    root.findViewById(R.id.tp_mopub_native_main_image)
+            };
+
+            View.OnTouchListener gate = (v, event) -> {
+                int action = event.getActionMasked();
+                if (action != MotionEvent.ACTION_UP) {
+                    // Let DOWN through only when unlocked; when locked consume whole gesture
+                    return isKeyguardLocked(sShowActivityContext)
+                            && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE);
+                }
+
+                if (!isKeyguardLocked(sShowActivityContext)) {
+                    return false; // unlocked → FB handles click normally
+                }
+
+                if (sClickReplayInFlight) {
+                    return true;
+                }
+                sClickReplayInFlight = true;
+                Log.i(TAG, "CTA gated: keyguard locked → dismiss then replay click on "
+                        + v.getClass().getSimpleName());
+
+                Activity activity = null;
+                Context ctx = sShowActivityContext;
+                if (ctx instanceof Activity) activity = (Activity) ctx;
+                else {
+                    Context resolved = resolveActivityContext(ctx);
+                    if (resolved instanceof Activity) activity = (Activity) resolved;
+                }
+
+                final View clickTarget = v;
+                if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    KeyguardManager km = (KeyguardManager) activity.getSystemService(Context.KEYGUARD_SERVICE);
+                    if (km != null) {
+                        km.requestDismissKeyguard(activity, new KeyguardManager.KeyguardDismissCallback() {
+                            @Override
+                            public void onDismissSucceeded() {
+                                Log.i(TAG, "Keyguard dismissed → replay FB click");
+                                replayFbClick(clickTarget);
+                            }
+
+                            @Override
+                            public void onDismissCancelled() {
+                                Log.w(TAG, "Keyguard dismiss cancelled → still replay FB click");
+                                replayFbClick(clickTarget);
+                            }
+
+                            @Override
+                            public void onDismissError() {
+                                Log.w(TAG, "Keyguard dismiss error → still replay FB click");
+                                replayFbClick(clickTarget);
+                            }
+                        });
+                        return true; // consume — prevent failed locked click
+                    }
+                }
+
+                // Fallback older APIs / no activity
+                dismissKeyguardIfLocked(sShowActivityContext);
+                MAIN.postDelayed(() -> replayFbClick(clickTarget), 400);
+                return true;
+            };
+
+            int gated = 0;
+            for (View target : targets) {
+                if (target != null) {
+                    target.setOnTouchListener(gate);
+                    gated++;
+                }
+            }
+            // Also gate FB MediaView if present
+            View mediaView = findViewByClassName(root, "com.facebook.ads.MediaView");
+            if (mediaView != null) {
+                mediaView.setOnTouchListener(gate);
+                gated++;
+            }
+            Log.i(TAG, "Lockscreen click gate installed on " + gated + " views");
+        } catch (Throwable t) {
+            Log.e(TAG, "installLockscreenClickGate: " + t.getMessage(), t);
+        }
+    }
+
+    private static void replayFbClick(View target) {
+        MAIN.post(() -> {
+            try {
+                if (target == null) return;
+                Log.i(TAG, "replayFbClick on " + target.getClass().getSimpleName()
+                        + " locked=" + isKeyguardLocked(sShowActivityContext));
+
+                // Temporarily clear gate so synthetic touch reaches FB (not re-gated)
+                target.setOnTouchListener(null);
+
+                long downTime = SystemClock.uptimeMillis();
+                float x = Math.max(1f, target.getWidth() / 2f);
+                float y = Math.max(1f, target.getHeight() / 2f);
+                MotionEvent down = MotionEvent.obtain(downTime, downTime,
+                        MotionEvent.ACTION_DOWN, x, y, 0);
+                MotionEvent up = MotionEvent.obtain(downTime, downTime + 40,
+                        MotionEvent.ACTION_UP, x, y, 0);
+                target.dispatchTouchEvent(down);
+                target.dispatchTouchEvent(up);
+                down.recycle();
+                up.recycle();
+
+                // Also fire click listeners FB may have registered
+                target.performClick();
+            } catch (Throwable t) {
+                Log.e(TAG, "replayFbClick failed: " + t.getMessage(), t);
+            } finally {
+                MAIN.postDelayed(() -> sClickReplayInFlight = false, 1500);
+            }
+        });
+    }
+
+    private static boolean isKeyguardLocked(Context context) {
+        try {
+            Context ctx = context != null ? context : sShowActivityContext;
+            if (ctx == null) return false;
+            KeyguardManager km = (KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static void forceFacebookClickBind(ViewGroup container, TPNative tpNative) {
+        if (sBindDone) return;
         try {
             View root = container.getChildCount() > 0 ? container.getChildAt(0) : null;
             if (root == null) {
@@ -230,13 +378,15 @@ public class TradPlusHelper {
                 patchTpNativeAdViewMedia(baseAd, mediaView);
             }
 
+            // Prefer TradPlus registerClickView — do NOT unregisterView (kills click-through URL)
             boolean bound = false;
-            if (fbNative != null && mediaView != null) {
-                bound = invokeFbRegisterViewForInteraction(
-                        fbNative, interactRoot, mediaView, icon, clickViews);
-            }
-            if (!bound && baseAd != null && interactRoot instanceof ViewGroup) {
+            if (baseAd != null && interactRoot instanceof ViewGroup) {
                 bound = invokeRegisterClickView(baseAd, (ViewGroup) interactRoot, clickViews);
+            }
+            // Soft FB re-bind without unregisterView
+            if (!bound && fbNative != null && mediaView != null) {
+                bound = invokeFbRegisterViewForInteraction(
+                        fbNative, interactRoot, mediaView, icon, clickViews, false);
             }
 
             sLastFbRoot = root;
@@ -245,6 +395,7 @@ public class TradPlusHelper {
             sLastMediaWrap = root.findViewById(R.id.tp_native_main_image);
             sLastMediaView = mediaView;
             sLastChoices = choices;
+            sBindDone = true;
 
             if (bound) {
                 Log.i(TAG, "FORCE_BIND OK root=" + interactRoot.getClass().getSimpleName()
@@ -252,11 +403,10 @@ public class TradPlusHelper {
                         + " media=" + (mediaView != null)
                         + " fbNative=" + (fbNative != null));
             } else {
-                Log.e(TAG, "FORCE_BIND FAIL media=" + (mediaView != null)
-                        + " icon=" + (icon != null)
+                Log.w(TAG, "FORCE_BIND soft-miss — relying on TPNativeAdRender clickViews"
+                        + " media=" + (mediaView != null)
                         + " baseAd=" + (baseAd != null)
-                        + " fbNative=" + (fbNative != null)
-                        + " clicks=" + clickViews.size());
+                        + " fbNative=" + (fbNative != null));
             }
         } catch (Throwable t) {
             Log.e(TAG, "FORCE_BIND EXCEPTION: " + t.getMessage(), t);
@@ -322,11 +472,15 @@ public class TradPlusHelper {
     }
 
     private static boolean invokeFbRegisterViewForInteraction(
-            Object fbNative, View root, View mediaView, ImageView icon, List<View> clicks) {
+            Object fbNative, View root, View mediaView, ImageView icon, List<View> clicks,
+            boolean unregisterFirst) {
         try {
-            try {
-                fbNative.getClass().getMethod("unregisterView").invoke(fbNative);
-            } catch (Throwable ignored) {
+            // unregisterView destroys the click-through URL binding — only use when intentional
+            if (unregisterFirst) {
+                try {
+                    fbNative.getClass().getMethod("unregisterView").invoke(fbNative);
+                } catch (Throwable ignored) {
+                }
             }
 
             Method register = null;
@@ -501,7 +655,8 @@ public class TradPlusHelper {
     private static void scheduleUnlockAfterClick(String reason, Context keyguardCtx) {
         if (sUnlockScheduled) return;
         sUnlockScheduled = true;
-        dismissKeyguardIfLocked(keyguardCtx != null ? keyguardCtx : sShowActivityContext);
+        // Do NOT dismiss keyguard here — gate already did (or device unlocked).
+        // Keep activity alive so FB Play Store intent can complete.
         Log.i(TAG, "schedule unlock in " + UNLOCK_AFTER_CLICK_MS + "ms reason=" + reason);
         MAIN.postDelayed(() -> {
             Log.i(TAG, "delayed unlock fire reason=" + reason);

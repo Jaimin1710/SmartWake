@@ -60,6 +60,7 @@ public class SmartWakeActivity extends Activity {
     private SmartWakeRemoteModel wakeModel;
     private float swipeStartX, swipeStartY;
     private boolean swipeTrackingOutsideAd;
+    private boolean fbClickFinishPending;
     private static final int SWIPE_UP_THRESHOLD = 90;
 
     @Override
@@ -134,6 +135,7 @@ public class SmartWakeActivity extends Activity {
             return;
         }
         preloadScheduled = false;
+        fbClickFinishPending = false;
         SmartWakeConfig.incrementScreenOnCount(this);
         String jsonConfig = SmartWakeConfig.getLastConfigJson(this);
         if (jsonConfig != null && !jsonConfig.trim().isEmpty()) {
@@ -215,9 +217,15 @@ public class SmartWakeActivity extends Activity {
 
                 @Override
                 public void onAdClicked() {
-                    Log.d(TAG, "AD CLICK → unlock phone (AdMob/FB same path)");
                     SmartWakeAnalytics.logEvent(SmartWakeActivity.this, SmartWakeAnalytics.EVENT_AD_CLICK, null);
-                    onLockScreenDismissed();
+                    String adType = SmartWakeAdManager.getActiveAdType();
+                    Log.d(TAG, "AD CLICK → unlock path type=" + adType);
+                    if ("facebook".equals(adType)) {
+                        // Keep activity alive so Play Store can open after keyguard dismiss
+                        scheduleFinishAfterFbClick();
+                    } else {
+                        onLockScreenDismissed();
+                    }
                 }
             });
         } else if (adContainer != null) {
@@ -339,6 +347,34 @@ public class SmartWakeActivity extends Activity {
         keyguardHandler.postDelayed(keyguardCheckRunnable, 300);
     }
 
+    /**
+     * FB click: wait for Play Store (onPause) or timeout, then dismiss lockscreen.
+     * Finishing immediately cancels the ad destination intent.
+     */
+    private void scheduleFinishAfterFbClick() {
+        if (fbClickFinishPending || isFinishing()) return;
+        fbClickFinishPending = true;
+        Log.d(TAG, "FB click → defer finish (wait for Play Store / 3s safety)");
+        keyguardHandler.postDelayed(() -> {
+            if (!isFinishing()) {
+                Log.d(TAG, "FB click safety timeout → dismiss lockscreen");
+                onLockScreenDismissed();
+            }
+        }, 3000);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // Play Store / browser likely opened after FB click — finish shortly
+        if (fbClickFinishPending && !isFinishing()) {
+            Log.d(TAG, "FB click onPause → dismiss lockscreen (destination opened)");
+            keyguardHandler.postDelayed(() -> {
+                if (!isFinishing()) onLockScreenDismissed();
+            }, 200);
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -348,7 +384,9 @@ public class SmartWakeActivity extends Activity {
             return;
         }
         hideSystemNavigationBar();
-        checkInstantUnlock();
+        if (!fbClickFinishPending) {
+            checkInstantUnlock();
+        }
     }
 
     @Override
@@ -541,10 +579,6 @@ public class SmartWakeActivity extends Activity {
             swipeStartX = rawX;
             swipeStartY = rawY;
             swipeTrackingOutsideAd = !isRawInsideView(adContainer, rawX, rawY);
-            // Preemptively dismiss keyguard on ad DOWN so FB can open Play Store on UP
-            if (!swipeTrackingOutsideAd) {
-                TradPlusHelper.dismissKeyguardIfLocked(this);
-            }
         } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
                 && swipeTrackingOutsideAd) {
             float dx = rawX - swipeStartX;
